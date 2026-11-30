@@ -43,42 +43,61 @@ class MeetingRepositoryDeleteTest {
     fun keepsTheMeetingWhenTheAudioFileCannotBeDeleted() = runBlocking {
         val audioFile = File(app.filesDir, "kept.m4a").apply { writeText("audio") }
         val id = dao.insertMeeting(meeting(audioFile))
+        val cancelledIds = mutableListOf<Long>()
 
-        val result = repository(deleteAudioFile = { false }).deleteMeeting(id)
+        val result = repository(
+            deleteAudioFile = { false },
+            onMeetingDeleted = { cancelledIds += it }
+        ).deleteMeeting(id)
 
         assertTrue(result.isFailure)
         assertNotNull(dao.getMeetingByIdDirect(id))
         assertTrue(audioFile.exists())
+        assertTrue(cancelledIds.isEmpty())
     }
 
     @Test
     fun removesTheMeetingAfterTheAudioFileIsGone() = runBlocking {
         val audioFile = File(app.filesDir, "deleted.m4a").apply { writeText("audio") }
         val id = dao.insertMeeting(meeting(audioFile))
+        val cancelledIds = mutableListOf<Long>()
 
-        val result = repository(deleteAudioFile = File::delete).deleteMeeting(id)
+        val result = repository(
+            deleteAudioFile = File::delete,
+            onMeetingDeleted = { cancelledIds += it }
+        ).deleteMeeting(id)
 
         assertTrue(result.isSuccess)
         assertNull(dao.getMeetingByIdDirect(id))
         assertFalse(audioFile.exists())
+        assertTrue(cancelledIds == listOf(id))
     }
 
     @Test
     fun removesTheMeetingWhenTheAudioFileIsAlreadyGone() = runBlocking {
         val missingFile = File(app.filesDir, "missing.m4a")
         val id = dao.insertMeeting(meeting(missingFile))
+        val cancelledIds = mutableListOf<Long>()
 
-        val result = repository(deleteAudioFile = File::delete).deleteMeeting(id)
+        val result = repository(
+            deleteAudioFile = File::delete,
+            onMeetingDeleted = { cancelledIds += it }
+        ).deleteMeeting(id)
 
         assertTrue(result.isSuccess)
         assertNull(dao.getMeetingByIdDirect(id))
+        assertTrue(cancelledIds == listOf(id))
     }
 
-    private fun repository(deleteAudioFile: (File) -> Boolean) = MeetingRepository(
+    private fun repository(
+        deleteAudioFile: (File) -> Boolean,
+        onMeetingDeleted: (Long) -> Unit = {}
+    ) = MeetingRepository(
         context = app,
         meetingDao = dao,
         settingsRepository = app.settingsRepository,
-        deleteAudioFile = deleteAudioFile
+        deleteAudioFile = deleteAudioFile,
+        onMeetingDeleted = onMeetingDeleted
     )
 
     private fun meeting(audioFile: File) = MeetingEntity(

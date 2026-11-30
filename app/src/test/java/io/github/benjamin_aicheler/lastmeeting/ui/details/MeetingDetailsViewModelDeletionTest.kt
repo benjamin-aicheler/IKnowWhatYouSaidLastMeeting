@@ -13,8 +13,10 @@ import androidx.work.WorkerParameters
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
 import io.github.benjamin_aicheler.lastmeeting.LastMeetingApp
+import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDao
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDatabase
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingEntity
+import io.github.benjamin_aicheler.lastmeeting.repository.AiGenerationOutcome
 import io.github.benjamin_aicheler.lastmeeting.repository.MeetingRepository
 import io.github.benjamin_aicheler.lastmeeting.worker.AiProcessingWorker
 import kotlinx.coroutines.CompletableDeferred
@@ -25,6 +27,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Before
@@ -212,6 +215,204 @@ class MeetingDetailsViewModelDeletionTest {
             )
             assertEquals(DetailsUiEvent.ShowToast::class, event::class)
         } finally {
+            fileA.delete()
+        }
+    }
+
+    @Test
+    fun deleteMeetingCancelsAiWorkWhenViewModelClearedAfterCommit() = runBlocking {
+        val realDao = database.meetingDao()
+        val commitCompleted = CompletableDeferred<Unit>()
+        val resumeAfterClear = CompletableDeferred<Unit>()
+        val pausingDao = object : MeetingDao by realDao {
+            override suspend fun deleteMeeting(id: Long) {
+                realDao.deleteMeeting(id)
+                commitCompleted.complete(Unit)
+                resumeAfterClear.await()
+            }
+        }
+        val fileA = File.createTempFile("del-clear-a-", ".m4a", app.filesDir).apply { writeText("audioA") }
+        val fileB = File.createTempFile("del-clear-b-", ".m4a", app.filesDir).apply { writeText("audioB") }
+        try {
+            app.meetingRepository = MeetingRepository(
+                context = app,
+                meetingDao = pausingDao,
+                settingsRepository = app.settingsRepository,
+                deleteAudioFile = File::delete
+            )
+            val idA = realDao.insertMeeting(
+                MeetingEntity(
+                    title = "Meeting A",
+                    startTime = 1L,
+                    endTime = 2L,
+                    audioFilePath = fileA.absolutePath,
+                    transcript = "Transcript A"
+                )
+            )
+            val idB = realDao.insertMeeting(
+                MeetingEntity(
+                    title = "Meeting B",
+                    startTime = 3L,
+                    endTime = 4L,
+                    audioFilePath = fileB.absolutePath,
+                    transcript = "Transcript B"
+                )
+            )
+
+            AiProcessingWorker.enqueue(app, idA, AiProcessingWorker.TASK_TRANSCRIBE, 0L, 0L).result.get()
+            AiProcessingWorker.enqueue(app, idA, AiProcessingWorker.TASK_PROTOCOLIZE, 0L, 0L).result.get()
+            AiProcessingWorker.enqueue(app, idB, AiProcessingWorker.TASK_TRANSCRIBE, 0L, 0L).result.get()
+            AiProcessingWorker.enqueue(app, idB, AiProcessingWorker.TASK_PROTOCOLIZE, 0L, 0L).result.get()
+
+            val viewModel = MeetingDetailsViewModel(app, idA).also { viewModelStore.put("clear-a", it) }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            viewModel.deleteMeeting()
+            withTimeout(5_000) {
+                while (!commitCompleted.isCompleted) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+
+            // Simulate leaving the details screen after the DB row deletion commits
+            // but before the ViewModel coroutine resumes.
+            viewModelStore.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+            resumeAfterClear.complete(Unit)
+
+            withTimeout(5_000) {
+                while (
+                    workManager.getWorkInfosByTag(AiProcessingWorker.workTag(idA, AiProcessingWorker.TASK_TRANSCRIBE))
+                        .get().single().state != WorkInfo.State.CANCELLED ||
+                    workManager.getWorkInfosByTag(AiProcessingWorker.workTag(idA, AiProcessingWorker.TASK_PROTOCOLIZE))
+                        .get().single().state != WorkInfo.State.CANCELLED
+                ) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+
+            assertFalse(fileA.exists())
+            assertNull(realDao.getMeetingByIdDirect(idA))
+            assertNotNull(realDao.getMeetingByIdDirect(idB))
+            assertEquals(
+                Result.success(AiGenerationOutcome.Discarded),
+                app.meetingRepository.transcribeMeeting(idA, 0L, 0L)
+            )
+            assertEquals(
+                Result.success(AiGenerationOutcome.Discarded),
+                app.meetingRepository.protocolizeMeeting(idA, 0L, 0L)
+            )
+            assertNull(realDao.getMeetingByIdDirect(idA))
+            assertEquals(
+                WorkInfo.State.ENQUEUED,
+                workManager.getWorkInfosByTag(AiProcessingWorker.workTag(idB, AiProcessingWorker.TASK_TRANSCRIBE))
+                    .get().single().state
+            )
+            assertEquals(
+                WorkInfo.State.ENQUEUED,
+                workManager.getWorkInfosByTag(AiProcessingWorker.workTag(idB, AiProcessingWorker.TASK_PROTOCOLIZE))
+                    .get().single().state
+            )
+        } finally {
+            resumeAfterClear.complete(Unit)
+            fileA.delete()
+            fileB.delete()
+        }
+    }
+
+    @Test
+    fun deleteTranscriptAndProtocolCancelWorkWhenViewModelClearedAfterCommit() = runBlocking {
+        val realDao = database.meetingDao()
+        val transcriptCommitCompleted = CompletableDeferred<Unit>()
+        val transcriptResume = CompletableDeferred<Unit>()
+        val protocolCommitCompleted = CompletableDeferred<Unit>()
+        val protocolResume = CompletableDeferred<Unit>()
+        val pausingDao = object : MeetingDao by realDao {
+            override suspend fun deleteTranscript(id: Long): Long? {
+                val gen = realDao.deleteTranscript(id)
+                transcriptCommitCompleted.complete(Unit)
+                transcriptResume.await()
+                return gen
+            }
+
+            override suspend fun deleteProtocol(id: Long): Long? {
+                val gen = realDao.deleteProtocol(id)
+                protocolCommitCompleted.complete(Unit)
+                protocolResume.await()
+                return gen
+            }
+        }
+        val fileA = File.createTempFile("del-tp-", ".m4a", app.filesDir).apply { writeText("audio") }
+        try {
+            app.meetingRepository = MeetingRepository(
+                context = app,
+                meetingDao = pausingDao,
+                settingsRepository = app.settingsRepository,
+                deleteAudioFile = File::delete
+            )
+            val id = realDao.insertMeeting(
+                MeetingEntity(
+                    title = "Meeting TP",
+                    startTime = 1L,
+                    endTime = 2L,
+                    audioFilePath = fileA.absolutePath,
+                    transcript = "Transcript",
+                    protocol = "Protocol"
+                )
+            )
+            AiProcessingWorker.enqueue(app, id, AiProcessingWorker.TASK_TRANSCRIBE, 0L, 0L).result.get()
+            AiProcessingWorker.enqueue(app, id, AiProcessingWorker.TASK_PROTOCOLIZE, 0L, 0L).result.get()
+
+            val vm1 = MeetingDetailsViewModel(app, id).also { viewModelStore.put("tp-1", it) }
+            shadowOf(Looper.getMainLooper()).idle()
+            vm1.deleteTranscript()
+            withTimeout(5_000) {
+                while (!transcriptCommitCompleted.isCompleted) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+            viewModelStore.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+            transcriptResume.complete(Unit)
+
+            withTimeout(5_000) {
+                while (
+                    workManager.getWorkInfosByTag(AiProcessingWorker.workTag(id, AiProcessingWorker.TASK_TRANSCRIBE))
+                        .get().single().state != WorkInfo.State.CANCELLED
+                ) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+
+            val vm2 = MeetingDetailsViewModel(app, id).also { viewModelStore.put("tp-2", it) }
+            shadowOf(Looper.getMainLooper()).idle()
+            vm2.deleteProtocol()
+            withTimeout(5_000) {
+                while (!protocolCommitCompleted.isCompleted) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+            viewModelStore.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+            protocolResume.complete(Unit)
+
+            withTimeout(5_000) {
+                while (
+                    workManager.getWorkInfosByTag(AiProcessingWorker.workTag(id, AiProcessingWorker.TASK_PROTOCOLIZE))
+                        .get().single().state != WorkInfo.State.CANCELLED
+                ) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+            }
+        } finally {
+            transcriptResume.complete(Unit)
+            protocolResume.complete(Unit)
             fileA.delete()
         }
     }

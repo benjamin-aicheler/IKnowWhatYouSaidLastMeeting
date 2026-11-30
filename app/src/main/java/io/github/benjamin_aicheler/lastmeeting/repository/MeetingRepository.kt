@@ -18,6 +18,7 @@ import io.github.benjamin_aicheler.lastmeeting.worker.AiProcessingWorker
 import io.github.benjamin_aicheler.lastmeeting.worker.AiTaskErrorCode
 import io.github.benjamin_aicheler.lastmeeting.worker.AiTaskException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -41,6 +42,21 @@ class MeetingRepository(
     private val onProtocolGenerationSuperseded: (meetingId: Long, supersededGeneration: Long) -> Unit = { meetingId, generation ->
         if (WorkManager.isInitialized()) {
             AiProcessingWorker.cancel(context, meetingId, AiProcessingWorker.TASK_PROTOCOLIZE, generation)
+        }
+    },
+    private val onTranscriptDeleted: (meetingId: Long, deletedGeneration: Long) -> Unit = { meetingId, generation ->
+        if (WorkManager.isInitialized()) {
+            AiProcessingWorker.cancel(context, meetingId, AiProcessingWorker.TASK_TRANSCRIBE, generation)
+        }
+    },
+    private val onProtocolDeleted: (meetingId: Long, deletedGeneration: Long) -> Unit = { meetingId, generation ->
+        if (WorkManager.isInitialized()) {
+            AiProcessingWorker.cancel(context, meetingId, AiProcessingWorker.TASK_PROTOCOLIZE, generation)
+        }
+    },
+    private val onMeetingDeleted: (meetingId: Long) -> Unit = { meetingId ->
+        if (WorkManager.isInitialized()) {
+            AiProcessingWorker.cancelAllForMeeting(context, meetingId)
         }
     }
 ) {
@@ -446,9 +462,17 @@ class MeetingRepository(
                 .take(MAX_PERSISTED_ERROR_CHARS)
     }
 
-    suspend fun deleteTranscript(id: Long): Long? = meetingDao.deleteTranscript(id)
+    suspend fun deleteTranscript(id: Long): Long? = withContext(NonCancellable) {
+        meetingDao.deleteTranscript(id)?.also { generation ->
+            onTranscriptDeleted(id, generation)
+        }
+    }
 
-    suspend fun deleteProtocol(id: Long): Long? = meetingDao.deleteProtocol(id)
+    suspend fun deleteProtocol(id: Long): Long? = withContext(NonCancellable) {
+        meetingDao.deleteProtocol(id)?.also { generation ->
+            onProtocolDeleted(id, generation)
+        }
+    }
 
     suspend fun deleteMeeting(id: Long): Result<Unit> {
         val meeting = meetingDao.getMeetingByIdDirect(id)
@@ -463,7 +487,10 @@ class MeetingRepository(
             return Result.failure(Exception(context.getString(R.string.msg_delete_failed)))
         }
 
-        meetingDao.deleteMeeting(id)
+        withContext(NonCancellable) {
+            meetingDao.deleteMeeting(id)
+            onMeetingDeleted(id)
+        }
         return Result.success(Unit)
     }
 
