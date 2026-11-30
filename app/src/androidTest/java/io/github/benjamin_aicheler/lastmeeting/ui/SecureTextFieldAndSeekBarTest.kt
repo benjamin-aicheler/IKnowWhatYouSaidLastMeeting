@@ -1,6 +1,8 @@
 package io.github.benjamin_aicheler.lastmeeting.ui
 
 import android.app.Application
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -148,6 +150,79 @@ class SecureTextFieldAndSeekBarTest {
         )
         // Verify show/hide toggle re-masked after state restoration.
         compose.onNodeWithContentDescription(context.getString(R.string.action_show_api_key)).assertIsDisplayed()
+    }
+
+    @Test
+    fun keyOnlyEditGuardsBothToolbarBackAndSystemBackAndCleanlyRestoresOnRevert() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as Application
+        val settingsFlow = MutableSharedFlow<ApiSettings>(replay = 1)
+        val store = object : SettingsStore {
+            override val settingsFlow: Flow<ApiSettings> = settingsFlow
+            override suspend fun saveSettings(
+                baseUrl: String,
+                apiKey: String,
+                transcriptionMode: TranscriptionMode,
+                transcriptionModel: String,
+                protocolModel: String,
+                transcriptionPrompt: String,
+                protocolPrompt: String
+            ) = Unit
+        }
+        val viewModel = SettingsViewModel(app = app, repository = store, apiClient = OpenAiApiClient())
+        var navigatedBackCount = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        compose.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            MaterialTheme {
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navigatedBackCount++ }
+                )
+            }
+        }
+
+        settingsFlow.tryEmit(
+            ApiSettings(
+                baseUrl = "https://api.example.com/v1/",
+                apiKey = "sk-saved-baseline",
+                transcriptionMode = TranscriptionMode.AUTO,
+                transcriptionModel = "gpt-4o-mini-transcribe",
+                protocolModel = "gpt-4o-mini",
+                transcriptionPrompt = "Transcribe",
+                protocolPrompt = "Summarize"
+            )
+        )
+        compose.waitForIdle()
+
+        val keyNode = compose.onNodeWithText(context.getString(R.string.label_api_key))
+        keyNode.performScrollTo().performTextReplacement("sk-key-only-edit")
+
+        // Toolbar Back opens discard confirmation without leaving the screen.
+        compose.onNodeWithContentDescription(context.getString(R.string.action_back)).performClick()
+        compose.onNodeWithText(context.getString(R.string.confirm_discard_settings_title)).assertIsDisplayed()
+        assertEquals(0, navigatedBackCount)
+        compose.onNodeWithText(context.getString(R.string.action_cancel)).performClick()
+
+        // System Back also opens discard confirmation.
+        compose.runOnUiThread {
+            checkNotNull(backDispatcher).onBackPressed()
+        }
+        compose.onNodeWithText(context.getString(R.string.confirm_discard_settings_title)).assertIsDisplayed()
+        assertEquals(0, navigatedBackCount)
+        compose.onNodeWithText(context.getString(R.string.action_cancel)).performClick()
+
+        // Reverting back to the saved key restores clean state so toolbar Back navigates immediately.
+        keyNode.performScrollTo().performTextReplacement("sk-saved-baseline")
+        compose.onNodeWithContentDescription(context.getString(R.string.action_back)).performClick()
+        compose.waitForIdle()
+        assertTrue(
+            compose.onAllNodesWithText(context.getString(R.string.confirm_discard_settings_title))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+        assertEquals(1, navigatedBackCount)
     }
 
     @Test

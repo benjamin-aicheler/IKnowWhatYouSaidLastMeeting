@@ -50,16 +50,19 @@ data class SettingsUiState(
     val isSaving: Boolean = false,
     val showDiscardDialog: Boolean = false
 ) {
-    val hasUnsavedChanges: Boolean
-        get() = isLoaded && baseline?.let { saved ->
+    fun hasUnsavedChanges(currentApiKey: CharSequence = draft.apiKey): Boolean =
+        isLoaded && baseline?.let { saved ->
             draft.baseUrl.trim() != saved.baseUrl.trim() ||
-                draft.apiKey.trim() != saved.apiKey.trim() ||
+                currentApiKey.toString().trim() != saved.apiKey.trim() ||
                 draft.transcriptionMode != saved.transcriptionMode ||
                 draft.transcriptionModel.trim() != saved.transcriptionModel.trim() ||
                 draft.protocolModel.trim() != saved.protocolModel.trim() ||
                 draft.transcriptionPrompt.trim() != saved.transcriptionPrompt.trim() ||
                 draft.protocolPrompt.trim() != saved.protocolPrompt.trim()
         } ?: false
+
+    val hasUnsavedChanges: Boolean
+        get() = hasUnsavedChanges(draft.apiKey)
 
     val canTestConnection: Boolean
         get() = isLoaded && !isTestingConnection && urlValidation is BaseUrlValidationResult.Valid
@@ -96,9 +99,11 @@ class SettingsViewModel internal constructor(
     init {
         viewModelScope.launch {
             repository.settingsFlow.collect { persisted ->
+                val currentApiKey = apiKeyState.text.toString()
                 var shouldSyncApiKeyState = false
                 _uiState.update { current ->
-                    val shouldResetDraft = !current.isLoaded || (!current.hasUnsavedChanges && !current.isSaving)
+                    val hasDirtyEdits = current.hasUnsavedChanges(currentApiKey)
+                    val shouldResetDraft = !current.isLoaded || (!hasDirtyEdits && !current.isSaving)
                     shouldSyncApiKeyState = shouldResetDraft
                     if (shouldResetDraft) {
                         current.copy(
@@ -108,7 +113,12 @@ class SettingsViewModel internal constructor(
                             urlValidation = OpenAiApiClient.validateBaseUrl(persisted.baseUrl)
                         )
                     } else {
-                        current.copy(isLoaded = true, baseline = persisted)
+                        val syncedDraft = if (currentApiKey != current.draft.apiKey) {
+                            current.draft.copy(apiKey = currentApiKey)
+                        } else {
+                            current.draft
+                        }
+                        current.copy(isLoaded = true, baseline = persisted, draft = syncedDraft)
                     }
                 }
                 if (shouldSyncApiKeyState) {
@@ -163,9 +173,21 @@ class SettingsViewModel internal constructor(
     fun resetProtocolPromptToDefault(defaultPrompt: String) =
         updateDraft { it.copy(protocolPrompt = defaultPrompt) }
 
+    fun hasUnsavedChanges(): Boolean = _uiState.value.hasUnsavedChanges(apiKeyState.text)
+
     fun requestDiscardDialog() {
+        val currentApiKey = apiKeyState.text.toString()
         _uiState.update { current ->
-            if (current.hasUnsavedChanges) current.copy(showDiscardDialog = true) else current
+            if (current.hasUnsavedChanges(currentApiKey)) {
+                val syncedDraft = if (currentApiKey != current.draft.apiKey) {
+                    current.draft.copy(apiKey = currentApiKey)
+                } else {
+                    current.draft
+                }
+                current.copy(draft = syncedDraft, showDiscardDialog = true)
+            } else {
+                current
+            }
         }
     }
 

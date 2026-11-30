@@ -287,6 +287,47 @@ class SettingsViewModelDraftTest {
         assertFalse(viewModel.uiState.value.hasUnsavedChanges)
     }
 
+    @Test
+    fun directApiKeyEditGuardsDiscardAndSettingsRefreshBeforeSnapshotSync() = runBlocking {
+        val store = FakeSettingsStore()
+        val viewModel = SettingsViewModel(
+            app = app,
+            repository = store,
+            apiClient = OpenAiApiClient()
+        ).also { viewModelStore.put("apikey-before-snapshot", it) }
+
+        store.emit(initialSettings())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("sk-initial", viewModel.apiKeyState.text.toString())
+
+        // Mutate TextFieldState directly without flushing Compose snapshot notifications.
+        viewModel.apiKeyState.setTextAndPlaceCursorAtEnd("sk-before-snapshot")
+
+        // Back/discard must observe the unsynced edit immediately.
+        assertTrue(viewModel.hasUnsavedChanges())
+        viewModel.requestDiscardDialog()
+        assertTrue(viewModel.uiState.value.showDiscardDialog)
+        viewModel.dismissDiscardDialog()
+
+        // An incoming settings refresh in the same window must not overwrite the unsaved key edit.
+        val refreshed = initialSettings().copy(protocolModel = "gpt-4.1")
+        store.emit(refreshed)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals("sk-before-snapshot", viewModel.apiKeyState.text.toString())
+        assertEquals("gpt-4o-mini", viewModel.uiState.value.draft.protocolModel)
+        assertEquals("gpt-4.1", viewModel.uiState.value.baseline?.protocolModel)
+
+        // Reverting the field back to the saved key immediately restores clean state even before snapshot sync.
+        viewModel.apiKeyState.setTextAndPlaceCursorAtEnd("sk-initial")
+        // Re-align baseline protocol model to match draft so only the key could have been dirty.
+        store.emit(initialSettings())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(viewModel.hasUnsavedChanges())
+        viewModel.requestDiscardDialog()
+        assertFalse(viewModel.uiState.value.showDiscardDialog)
+        assertEquals("sk-initial", viewModel.apiKeyState.text.toString())
+    }
+
     private fun initialSettings() = ApiSettings(
         baseUrl = "https://initial.example/v1/",
         apiKey = "sk-initial",
