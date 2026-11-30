@@ -83,8 +83,6 @@ class SettingsViewModel internal constructor(
         apiClient = application.apiClient
     )
 
-    private var editVersion = 0L
-
     // Keep plaintext API key edits only in ViewModel memory (never SavedStateHandle/rememberSaveable)
     // so configuration changes preserve drafts without leaking secrets into saved instance state.
     val apiKeyState: TextFieldState = TextFieldState()
@@ -198,7 +196,6 @@ class SettingsViewModel internal constructor(
     private fun updateDraft(transform: (SettingsDraft) -> SettingsDraft) {
         _uiState.update { current ->
             if (!current.isLoaded) return@update current
-            editVersion++
             val nextDraft = transform(current.draft)
             current.copy(
                 draft = nextDraft,
@@ -210,10 +207,9 @@ class SettingsViewModel internal constructor(
     fun saveSettings() {
         val currentState = _uiState.value
         if (!currentState.isLoaded || currentState.isSaving) return
-        val draft = currentState.draft
         val currentApiKey = apiKeyState.text.toString()
-        val editVersionAtStart = editVersion
-        val validatedUrl = when (val result = OpenAiApiClient.validateBaseUrl(draft.baseUrl)) {
+        val submittedDraft = currentState.draft.copy(apiKey = currentApiKey)
+        val validatedUrl = when (val result = OpenAiApiClient.validateBaseUrl(submittedDraft.baseUrl)) {
             is BaseUrlValidationResult.Valid -> result.normalizedUrl
             BaseUrlValidationResult.InvalidSchemeOrHost -> {
                 viewModelScope.launch { _messageFlow.emit(app.getString(R.string.error_invalid_base_url)) }
@@ -232,34 +228,64 @@ class SettingsViewModel internal constructor(
             try {
                 repository.saveSettings(
                     baseUrl = validatedUrl,
-                    apiKey = currentApiKey,
-                    transcriptionMode = draft.transcriptionMode,
-                    transcriptionModel = draft.transcriptionModel,
-                    protocolModel = draft.protocolModel,
-                    transcriptionPrompt = draft.transcriptionPrompt,
-                    protocolPrompt = draft.protocolPrompt
+                    apiKey = submittedDraft.apiKey,
+                    transcriptionMode = submittedDraft.transcriptionMode,
+                    transcriptionModel = submittedDraft.transcriptionModel,
+                    protocolModel = submittedDraft.protocolModel,
+                    transcriptionPrompt = submittedDraft.transcriptionPrompt,
+                    protocolPrompt = submittedDraft.protocolPrompt
                 )
                 val persisted = repository.settingsFlow.first()
-                var shouldSyncApiKeyState = false
+                val persistedDraft = persisted.toDraft()
+                val latestApiKey = apiKeyState.text.toString()
+                val apiKeyUnchanged = latestApiKey == submittedDraft.apiKey
                 _uiState.update { state ->
-                    val noConcurrentEdits =
-                        editVersion == editVersionAtStart && apiKeyState.text.toString() == currentApiKey
-                    shouldSyncApiKeyState = noConcurrentEdits
-                    if (noConcurrentEdits) {
-                        state.copy(
-                            baseline = persisted,
-                            draft = persisted.toDraft(),
-                            urlValidation = OpenAiApiClient.validateBaseUrl(persisted.baseUrl),
-                            isSaving = false
-                        )
-                    } else {
-                        state.copy(
-                            baseline = persisted,
-                            isSaving = false
-                        )
-                    }
+                    val currentDraft = state.draft
+                    val mergedDraft = SettingsDraft(
+                        baseUrl = if (currentDraft.baseUrl == submittedDraft.baseUrl) {
+                            persistedDraft.baseUrl
+                        } else {
+                            currentDraft.baseUrl
+                        },
+                        apiKey = if (apiKeyUnchanged) {
+                            persistedDraft.apiKey
+                        } else {
+                            latestApiKey
+                        },
+                        transcriptionMode = if (currentDraft.transcriptionMode == submittedDraft.transcriptionMode) {
+                            persistedDraft.transcriptionMode
+                        } else {
+                            currentDraft.transcriptionMode
+                        },
+                        transcriptionModel = if (currentDraft.transcriptionModel == submittedDraft.transcriptionModel) {
+                            persistedDraft.transcriptionModel
+                        } else {
+                            currentDraft.transcriptionModel
+                        },
+                        protocolModel = if (currentDraft.protocolModel == submittedDraft.protocolModel) {
+                            persistedDraft.protocolModel
+                        } else {
+                            currentDraft.protocolModel
+                        },
+                        transcriptionPrompt = if (currentDraft.transcriptionPrompt == submittedDraft.transcriptionPrompt) {
+                            persistedDraft.transcriptionPrompt
+                        } else {
+                            currentDraft.transcriptionPrompt
+                        },
+                        protocolPrompt = if (currentDraft.protocolPrompt == submittedDraft.protocolPrompt) {
+                            persistedDraft.protocolPrompt
+                        } else {
+                            currentDraft.protocolPrompt
+                        }
+                    )
+                    state.copy(
+                        baseline = persisted,
+                        draft = mergedDraft,
+                        urlValidation = OpenAiApiClient.validateBaseUrl(mergedDraft.baseUrl),
+                        isSaving = false
+                    )
                 }
-                if (shouldSyncApiKeyState) {
+                if (apiKeyUnchanged) {
                     applyApiKeyToState(persisted.apiKey)
                 }
                 _messageFlow.emit(app.getString(R.string.msg_settings_saved))
