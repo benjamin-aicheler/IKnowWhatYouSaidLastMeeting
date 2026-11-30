@@ -71,15 +71,17 @@ fun SettingsScreen(
         }
     }
 
+    val hasUnsavedChanges = uiState.hasUnsavedChanges(viewModel.apiKeyState.text)
+
     fun handleBackPress() {
-        if (uiState.hasUnsavedChanges) {
+        if (viewModel.hasUnsavedChanges()) {
             viewModel.requestDiscardDialog()
         } else {
             onNavigateBack()
         }
     }
 
-    BackHandler(enabled = uiState.hasUnsavedChanges) {
+    BackHandler(enabled = hasUnsavedChanges) {
         viewModel.requestDiscardDialog()
     }
 
