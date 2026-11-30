@@ -2,6 +2,7 @@ package io.github.benjamin_aicheler.lastmeeting.ui.main
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -15,6 +16,7 @@ import androidx.lifecycle.viewModelScope
 import io.github.benjamin_aicheler.lastmeeting.LastMeetingApp
 import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingEntity
+import io.github.benjamin_aicheler.lastmeeting.repository.PendingMeetingFinalization
 import io.github.benjamin_aicheler.lastmeeting.service.RecordingService
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +45,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
         )
+
+    val pendingFinalizations: StateFlow<List<PendingMeetingFinalization>> =
+        repository.pendingFinalizations
+
+    private val _isRetryingPendingFinalizations = MutableStateFlow(false)
+    val isRetryingPendingFinalizations: StateFlow<Boolean> = _isRetryingPendingFinalizations.asStateFlow()
+
+    fun retryPendingFinalizations() {
+        if (_isRetryingPendingFinalizations.value) return
+        _isRetryingPendingFinalizations.value = true
+        viewModelScope.launch {
+            try {
+                val allSucceeded = repository.retryPendingFinalizations()
+                if (allSucceeded) {
+                    app.getSystemService(NotificationManager::class.java)
+                        ?.cancel(RecordingService.PENDING_FINALIZATION_NOTIFICATION_ID)
+                    _recordingError.value = R.string.msg_recording_save_retry_success
+                } else {
+                    _recordingError.value = R.string.msg_recording_save_retry_failed
+                }
+            } finally {
+                _isRetryingPendingFinalizations.value = false
+            }
+        }
+    }
 
     val showConsentNotice: StateFlow<Boolean> = app.settingsRepository.consentNoticeAcknowledgedFlow
         .map { acknowledged -> !acknowledged }

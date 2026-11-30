@@ -98,6 +98,8 @@ fun MainScreen(
     val isStopping by viewModel.isStopping.collectAsState()
     val elapsedSeconds by viewModel.elapsedSeconds.collectAsState()
     val recordingError by viewModel.recordingError.collectAsState()
+    val pendingFinalizations by viewModel.pendingFinalizations.collectAsState()
+    val isRetryingPendingFinalizations by viewModel.isRetryingPendingFinalizations.collectAsState()
 
     LaunchedEffect(recordingError, resources) {
         recordingError?.let { message ->
@@ -201,6 +203,13 @@ fun MainScreen(
                 onViewModeSelected = viewModel::setViewMode
             )
 
+            if (pendingFinalizations.isNotEmpty()) {
+                PendingFinalizationBanner(
+                    isRetrying = isRetryingPendingFinalizations,
+                    onRetryClick = viewModel::retryPendingFinalizations
+                )
+            }
+
             if (viewMode == MainViewMode.LIST) {
                 MeetingListView(
                     meetings = meetings,
@@ -228,6 +237,47 @@ fun MainScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+internal fun PendingFinalizationBanner(
+    isRetrying: Boolean,
+    onRetryClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Text(
+                text = stringResource(R.string.notification_recording_save_pending_title),
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = stringResource(R.string.msg_recording_save_pending),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            TextButton(
+                onClick = onRetryClick,
+                enabled = !isRetrying,
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Text(text = stringResource(R.string.action_retry_save))
+            }
+        }
     }
 }
 

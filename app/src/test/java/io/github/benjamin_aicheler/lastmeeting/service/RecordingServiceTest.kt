@@ -9,6 +9,7 @@ import android.content.Intent
 import android.media.MediaRecorder
 import android.os.Looper
 import io.github.benjamin_aicheler.lastmeeting.R
+import io.github.benjamin_aicheler.lastmeeting.repository.PendingMeetingFinalization
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -713,6 +714,138 @@ class RecordingServiceTest {
         assertEquals(listOf(outputFile.absolutePath), store.unregisteredPaths)
     }
 
+    @Test
+    fun transientFinishMeetingFailureRetriesAndPreservesIdEndTimeAndDamageState() = runBlocking {
+        var finishAttempts = 0
+        val recordedCalls = Collections.synchronizedList(mutableListOf<Triple<Long, Long, Boolean>>())
+        val store = FakeMeetingStore(
+            onFinishMeetingDetailed = { id, endTime, isDamaged ->
+                finishAttempts++
+                recordedCalls.add(Triple(id, endTime, isDamaged))
+                if (finishAttempts == 1) {
+                    throw IOException("transient SQLite busy error")
+                }
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        service.finalizationRetryDelaysMs = listOf(10L, 10L)
+
+        val outputFile = service.startRecording()
+        assertNotNull(outputFile)
+
+        withTimeout(5_000) { service.stopRecording() }
+        withTimeout(5_000) { store.unregisteredSignal.await() }
+
+        assertEquals(2, finishAttempts)
+        assertEquals(listOf(1L), store.finishedIds)
+        assertTrue(store.damagedIds.isEmpty())
+        assertTrue(store.pendingFinalizations.isEmpty())
+        assertTrue(outputFile!!.exists())
+        // Both attempts targeted the same row id, exact original endTime, and undamaged state.
+        assertEquals(recordedCalls[0], recordedCalls[1])
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun exhaustedFinalizationRetriesKeepAudioRecordPendingAndNotifyUser() = runBlocking {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        var finishAttempts = 0
+        val store = FakeMeetingStore(
+            onFinishMeetingDetailed = { _, _, _ ->
+                finishAttempts++
+                throw IOException("persistent SQLite error")
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        service.finalizationRetryDelaysMs = listOf(5L, 5L)
+
+        val outputFile = service.startRecording()
+        assertNotNull(outputFile)
+
+        withTimeout(5_000) { service.stopRecording() }
+        withTimeout(5_000) { store.unregisteredSignal.await() }
+
+        assertEquals(3, finishAttempts)
+        assertTrue(store.finishedIds.isEmpty())
+        assertTrue(outputFile!!.exists())
+        val pending = store.pendingFinalizations.single()
+        assertEquals(1L, pending.rowId)
+        assertEquals(outputFile.absolutePath, pending.audioFilePath)
+        assertFalse(pending.isDamaged)
+
+        val notifications = service.getSystemService(NotificationManager::class.java).activeNotifications
+        val pendingNotification = notifications
+            .single { it.id == RecordingService.PENDING_FINALIZATION_NOTIFICATION_ID }.notification
+        assertEquals(
+            service.getString(R.string.notification_recording_save_pending_title),
+            pendingNotification.extras.getString(Notification.EXTRA_TITLE)
+        )
+    }
+
+    @Test
+    fun recordingControlsRemainUnblockedWhileWaitingForFinalizationRetry() = runBlocking {
+        val firstAttemptFailed = CompletableDeferred<Unit>()
+        val allowSecondAttempt = CompletableDeferred<Unit>()
+        val unregisteredA = CompletableDeferred<Unit>()
+        val unregisteredB = CompletableDeferred<Unit>()
+        var attemptsForId1 = 0
+        var fileA: File? = null
+        var fileB: File? = null
+
+        val store = FakeMeetingStore(
+            onFinishMeetingDetailed = { id, _, _ ->
+                if (id == 1L) {
+                    attemptsForId1++
+                    if (attemptsForId1 == 1) {
+                        firstAttemptFailed.complete(Unit)
+                        throw IOException("transient DB lock")
+                    } else {
+                        allowSecondAttempt.await()
+                    }
+                }
+            },
+            onUnregisterLiveRecording = { file ->
+                when (file.absolutePath) {
+                    fileA?.absolutePath -> unregisteredA.complete(Unit)
+                    fileB?.absolutePath -> unregisteredB.complete(Unit)
+                }
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        service.finalizationRetryDelaysMs = listOf(10L, 10L)
+
+        val recorderA = FakeRecorder()
+        val recorderB = FakeRecorder()
+        val recorders = ArrayDeque(listOf(recorderA, recorderB))
+        service.recorderFactory = { recorders.removeFirst() }
+
+        fileA = service.startRecording()
+        assertNotNull(fileA)
+        withTimeout(5_000) { service.stopRecording() }
+        withTimeout(5_000) { firstAttemptFailed.await() }
+
+        // Recorder A is released and controls are unblocked while session A retries persistence.
+        assertFalse(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+        assertTrue(store.finishedIds.isEmpty())
+
+        fileB = service.startRecording()
+        assertNotNull(fileB)
+        assertTrue(service.isRecording.value)
+        withTimeout(5_000) { service.stopRecording() }
+        withTimeout(5_000) { unregisteredB.await() }
+        assertEquals(listOf(2L), store.finishedIds)
+
+        // Unblock session A's retry and confirm it completes cleanly as well.
+        allowSecondAttempt.complete(Unit)
+        withTimeout(5_000) { unregisteredA.await() }
+        assertEquals(listOf(2L, 1L), store.finishedIds)
+        assertTrue(store.pendingFinalizations.isEmpty())
+    }
+
     private fun assertStartupFailure(stage: String) {
         recorder.failAt = stage
         startCommand()
@@ -802,6 +935,7 @@ class RecordingServiceTest {
     private class FakeMeetingStore(
         private val onStartMeeting: (suspend () -> Unit)? = null,
         private val onFinishMeeting: (suspend (Long) -> Unit)? = null,
+        private val onFinishMeetingDetailed: (suspend (Long, Long, Boolean) -> Unit)? = null,
         private val onUnregisterLiveRecording: ((File) -> Unit)? = null,
         private val failStartMeeting: Boolean = false
     ) : MeetingSessionStore {
@@ -812,7 +946,12 @@ class RecordingServiceTest {
         val damagedIds: MutableList<Long> = Collections.synchronizedList(mutableListOf())
         val discardedIds: MutableList<Long> = Collections.synchronizedList(mutableListOf())
         val unregisteredPaths: MutableList<String> = Collections.synchronizedList(mutableListOf())
+        val pendingFinalizations: MutableList<PendingMeetingFinalization> = Collections.synchronizedList(mutableListOf())
         val unregisteredSignal = CompletableDeferred<Unit>()
+
+        override fun recordPendingFinalization(pending: PendingMeetingFinalization) {
+            pendingFinalizations.add(pending)
+        }
 
         override fun unregisterLiveRecording(audioFile: File) {
             onUnregisterLiveRecording?.invoke(audioFile)
@@ -829,6 +968,7 @@ class RecordingServiceTest {
 
         override suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean) {
             onFinishMeeting?.invoke(id)
+            onFinishMeetingDetailed?.invoke(id, endTime, isDamaged)
             finishedIds.add(id)
             if (isDamaged) {
                 damagedIds.add(id)

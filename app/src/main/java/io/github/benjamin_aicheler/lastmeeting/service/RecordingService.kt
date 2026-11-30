@@ -21,6 +21,7 @@ import io.github.benjamin_aicheler.lastmeeting.LastMeetingApp
 import io.github.benjamin_aicheler.lastmeeting.MainActivity
 import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.repository.MeetingRepository
+import io.github.benjamin_aicheler.lastmeeting.repository.PendingMeetingFinalization
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -52,6 +53,7 @@ internal interface MeetingSessionStore {
     suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean = false)
     suspend fun createMeeting(audioFile: File, startTime: Long, endTime: Long, isDamaged: Boolean = false): Long
     suspend fun discardMeeting(id: Long)
+    fun recordPendingFinalization(pending: PendingMeetingFinalization) {}
 }
 
 internal fun MeetingRepository.asSessionStore(): MeetingSessionStore = object : MeetingSessionStore {
@@ -75,6 +77,9 @@ internal fun MeetingRepository.asSessionStore(): MeetingSessionStore = object : 
 
     override suspend fun discardMeeting(id: Long) =
         this@asSessionStore.discardMeeting(id)
+
+    override fun recordPendingFinalization(pending: PendingMeetingFinalization) =
+        this@asSessionStore.recordPendingFinalization(pending)
 }
 
 class RecordingService : Service() {
@@ -101,6 +106,7 @@ class RecordingService : Service() {
     internal var meetingStoreOverride: MeetingSessionStore? = null
     internal var persistenceScopeOverride: CoroutineScope? = null
     internal var destroyStopTimeoutMs: Long = DESTROY_STOP_TIMEOUT_MS
+    internal var finalizationRetryDelaysMs: List<Long> = DEFAULT_FINALIZATION_RETRY_DELAYS_MS
 
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
@@ -342,10 +348,12 @@ class RecordingService : Service() {
                     }
                 }
                 launchSessionPersistence(
+                    appContext = applicationContext,
                     scope = finalizationScope,
                     session = session,
                     endTime = endTime,
-                    stopFailed = stopFailed
+                    stopFailed = stopFailed,
+                    retryDelaysMs = finalizationRetryDelaysMs
                 )
                 deferred.complete(session.outputFile)
             }
@@ -524,18 +532,22 @@ class RecordingService : Service() {
     companion object {
         private const val TAG = "RecordingService"
         private const val DESTROY_STOP_TIMEOUT_MS = 2_000L
+        internal val DEFAULT_FINALIZATION_RETRY_DELAYS_MS = listOf(250L, 1_000L, 2_500L)
         const val CHANNEL_ID = "recording_service_channel"
         const val ALERT_CHANNEL_ID = "recording_alert_channel"
         const val NOTIFICATION_ID = 1001
         const val ALERT_NOTIFICATION_ID = 1002
+        const val PENDING_FINALIZATION_NOTIFICATION_ID = 1003
         const val ACTION_START_RECORDING = "io.github.benjamin_aicheler.lastmeeting.action.START_RECORDING"
         const val ACTION_STOP_RECORDING = "io.github.benjamin_aicheler.lastmeeting.action.STOP_RECORDING"
 
         private fun launchSessionPersistence(
+            appContext: Context,
             scope: CoroutineScope,
             session: RecordingSession,
             endTime: Long,
-            stopFailed: Boolean
+            stopFailed: Boolean,
+            retryDelaysMs: List<Long>
         ) {
             val store = session.storePair?.second ?: return
             val audioFile = session.outputFile
@@ -547,16 +559,45 @@ class RecordingService : Service() {
                 try {
                     val insertResult = pendingMeetingRow?.await()
                     if (audioFile.exists() && audioFile.length() > 0L) {
-                        when (insertResult) {
-                            is RowInsertResult.Inserted ->
-                                store.finishMeeting(insertResult.rowId, endTime, isDamaged = stopFailed)
-                            RowInsertResult.Failed, null ->
-                                store.createMeeting(
-                                    audioFile,
-                                    startWallTime,
-                                    endTime,
+                        val totalAttempts = 1 + retryDelaysMs.size
+                        var lastError: Exception? = null
+                        for (attempt in 0 until totalAttempts) {
+                            if (attempt > 0) {
+                                delay(retryDelaysMs[attempt - 1])
+                            }
+                            try {
+                                when (insertResult) {
+                                    is RowInsertResult.Inserted ->
+                                        store.finishMeeting(insertResult.rowId, endTime, isDamaged = stopFailed)
+                                    RowInsertResult.Failed, null ->
+                                        store.createMeeting(
+                                            audioFile,
+                                            startWallTime,
+                                            endTime,
+                                            isDamaged = stopFailed
+                                        )
+                                }
+                                lastError = null
+                                break
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                lastError = e
+                                Log.w(TAG, "Meeting finalization attempt ${attempt + 1}/$totalAttempts failed", e)
+                            }
+                        }
+                        if (lastError != null) {
+                            Log.e(TAG, "Failed to finalize meeting row after $totalAttempts attempts", lastError)
+                            store.recordPendingFinalization(
+                                PendingMeetingFinalization(
+                                    rowId = (insertResult as? RowInsertResult.Inserted)?.rowId,
+                                    audioFilePath = audioFile.absolutePath,
+                                    startWallTime = startWallTime,
+                                    endTime = endTime,
                                     isDamaged = stopFailed
                                 )
+                            )
+                            postFinalizationPendingNotification(appContext)
                         }
                     } else {
                         if (insertResult is RowInsertResult.Inserted) {
@@ -576,6 +617,46 @@ class RecordingService : Service() {
                         audioFile.delete()
                     }
                 }
+            }
+        }
+
+        private fun postFinalizationPendingNotification(context: Context) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                return
+            }
+            runCatching {
+                val manager = context.getSystemService(NotificationManager::class.java) ?: return
+                val channel = NotificationChannel(
+                    ALERT_CHANNEL_ID,
+                    context.getString(R.string.notification_channel_recording_alert_name),
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = context.getString(R.string.notification_channel_recording_alert_desc)
+                }
+                manager.createNotificationChannel(channel)
+
+                val intent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                }
+                val pendingIntent = PendingIntent.getActivity(
+                    context,
+                    PENDING_FINALIZATION_NOTIFICATION_ID,
+                    intent,
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                )
+
+                val notification = NotificationCompat.Builder(context, ALERT_CHANNEL_ID)
+                    .setContentTitle(context.getString(R.string.notification_recording_save_pending_title))
+                    .setContentText(context.getString(R.string.msg_recording_save_pending))
+                    .setSmallIcon(android.R.drawable.stat_notify_error)
+                    .setContentIntent(pendingIntent)
+                    .setAutoCancel(true)
+                    .build()
+                manager.notify(PENDING_FINALIZATION_NOTIFICATION_ID, notification)
+            }.onFailure {
+                Log.w(TAG, "Failed to post pending finalization notification", it)
             }
         }
 

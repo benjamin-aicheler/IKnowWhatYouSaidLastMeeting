@@ -4,12 +4,17 @@ import androidx.room.Room
 import io.github.benjamin_aicheler.lastmeeting.LastMeetingApp
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDao
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDatabase
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -204,6 +209,93 @@ class MeetingRecordingLifecycleTest {
         assertTrue(repository.deleteMeeting(nonemptyInterruptedId).isSuccess)
         assertTrue(repository.deleteMeeting(adoptedOrphanId).isSuccess)
         assertTrue(repository.allMeetings.first().isEmpty())
+    }
+
+    @Test
+    fun retryPendingFinalizationsRecoversFailedUpdateWithoutDuplicates() = runBlocking {
+        val failUpdates = AtomicBoolean(true)
+        val flakyDao = object : MeetingDao by dao {
+            override suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean) {
+                if (failUpdates.get()) {
+                    throw IOException("SQLite write locked")
+                }
+                dao.finishMeeting(id, endTime, isDamaged)
+            }
+        }
+        val flakyRepo = MeetingRepository(
+            context = app,
+            meetingDao = flakyDao,
+            settingsRepository = app.settingsRepository,
+            recordingsDir = recordingsDir
+        )
+
+        val audioFile = recording("pending_update.m4a")
+        val rowId = flakyRepo.startMeeting(audioFile, startTime = 10_000L)
+        val pending = PendingMeetingFinalization(
+            rowId = rowId,
+            audioFilePath = audioFile.absolutePath,
+            startWallTime = 10_000L,
+            endTime = 45_000L,
+            isDamaged = false
+        )
+        flakyRepo.recordPendingFinalization(pending)
+
+        // While DB refuses writes, retry keeps the audio, unfinished row, and pending notice.
+        assertFalse(flakyRepo.retryPendingFinalizations())
+        assertTrue(audioFile.exists())
+        assertEquals(0L, dao.getMeetingByIdDirect(rowId)?.endTime)
+        assertTrue(flakyRepo.allMeetings.first().isEmpty())
+        assertEquals(listOf(pending), flakyRepo.pendingFinalizations.value)
+
+        // Once DB recovers, even concurrent manual retries publish exactly one undamaged meeting
+        // with the original endTime and clear pendingFinalizations.
+        failUpdates.set(false)
+        val results = listOf(
+            async { flakyRepo.retryPendingFinalizations() },
+            async { flakyRepo.retryPendingFinalizations() }
+        ).awaitAll()
+        assertTrue(results.all { it })
+        assertTrue(flakyRepo.pendingFinalizations.value.isEmpty())
+
+        val visible = flakyRepo.allMeetings.first()
+        assertEquals(1, visible.size)
+        val saved = visible.single()
+        assertEquals(rowId, saved.id)
+        assertEquals(45_000L, saved.endTime)
+        assertFalse(saved.isDamaged)
+        assertEquals(1, dao.getAllAudioPaths().size)
+
+        // Re-submitting the same pending entry and retrying again must remain idempotent.
+        flakyRepo.recordPendingFinalization(pending)
+        assertTrue(flakyRepo.retryPendingFinalizations())
+        assertTrue(flakyRepo.pendingFinalizations.value.isEmpty())
+        assertEquals(1, flakyRepo.allMeetings.first().size)
+    }
+
+    @Test
+    fun retryPendingFinalizationsWithoutInitialRowIdIsIdempotent() = runBlocking {
+        val audioFile = recording("pending_create.m4a")
+        val pending = PendingMeetingFinalization(
+            rowId = null,
+            audioFilePath = audioFile.absolutePath,
+            startWallTime = 20_000L,
+            endTime = 50_000L,
+            isDamaged = true
+        )
+        repository.recordPendingFinalization(pending)
+
+        assertTrue(repository.retryPendingFinalizations())
+        assertTrue(repository.pendingFinalizations.value.isEmpty())
+
+        val first = repository.allMeetings.first().single()
+        assertEquals(20_000L, first.startTime)
+        assertEquals(50_000L, first.endTime)
+        assertTrue(first.isDamaged)
+
+        // Retrying again with the same path cannot insert a second row.
+        repository.recordPendingFinalization(pending)
+        assertTrue(repository.retryPendingFinalizations())
+        assertEquals(1, repository.allMeetings.first().size)
     }
 
     private fun recording(name: String): File =
