@@ -15,6 +15,7 @@ import io.github.benjamin_aicheler.lastmeeting.util.ShareUtil
 import io.github.benjamin_aicheler.lastmeeting.worker.AiProcessingWorker
 import io.github.benjamin_aicheler.lastmeeting.worker.AiTaskErrorCode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -342,19 +343,21 @@ class MeetingDetailsViewModel(
     }
 
     fun deleteTranscript() {
+        val deletion = app.applicationScope.async {
+            repository.deleteTranscript(meetingId)
+        }
         viewModelScope.launch {
-            repository.deleteTranscript(meetingId)?.let { generation ->
-                AiProcessingWorker.cancel(app, meetingId, AiProcessingWorker.TASK_TRANSCRIBE, generation)
-            }
+            deletion.await()
             _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_transcript_deleted)))
         }
     }
 
     fun deleteProtocol() {
+        val deletion = app.applicationScope.async {
+            repository.deleteProtocol(meetingId)
+        }
         viewModelScope.launch {
-            repository.deleteProtocol(meetingId)?.let { generation ->
-                AiProcessingWorker.cancel(app, meetingId, AiProcessingWorker.TASK_PROTOCOLIZE, generation)
-            }
+            deletion.await()
             _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_protocol_deleted)))
         }
     }
@@ -362,14 +365,18 @@ class MeetingDetailsViewModel(
     fun deleteMeeting() {
         if (deletingMeeting) return
         deletingMeeting = true
+        stopAudioPlayer()
+        // Run the confirmed delete-and-cancel operation on the application scope so leaving
+        // the details screen cannot skip cancelling in-flight AI work after the row is removed.
+        val deletion = app.applicationScope.async {
+            repository.deleteMeeting(meetingId)
+        }
         viewModelScope.launch {
             var deleted = false
             try {
-                stopAudioPlayer()
-                val result = repository.deleteMeeting(meetingId)
+                val result = deletion.await()
                 if (result.isSuccess) {
                     deleted = true
-                    AiProcessingWorker.cancelAllForMeeting(app, meetingId)
                     _pendingDeleteExit.value = true
                     _eventFlow.emit(DetailsUiEvent.MeetingDeleted)
                 } else {
