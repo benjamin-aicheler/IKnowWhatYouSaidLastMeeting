@@ -18,8 +18,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -173,14 +176,139 @@ class MeetingRecordingRecoveryRaceTest {
         // Let the start row land and then stop the recording.
         allowStartInsert.complete(Unit)
         service.stopRecording()
+        val visibleAfterStop = withTimeout(5_000) {
+            repository.allMeetings.first { meetings ->
+                meetings.any { it.audioFilePath == activeFile.absolutePath }
+            }
+        }
 
         val rowsForActiveFile = dao.allRows().filter { it.audioFilePath == activeFile.absolutePath }
         assertEquals(1, rowsForActiveFile.size)
         assertTrue(rowsForActiveFile.single().endTime > 0L)
 
-        val visibleAfterStop = repository.allMeetings.first()
         assertEquals(2, visibleAfterStop.size)
         assertEquals(1, visibleAfterStop.count { it.audioFilePath == activeFile.absolutePath })
+    }
+
+    @Test
+    fun reconcileRecordingsSkipsStoppedRecordingWhileFinishMeetingIsBlockedAndNextSessionRuns() = runBlocking {
+        // Seed an earlier abandoned file so recovery proves it still repairs unrelated sessions.
+        val earlierOrphan = File(recordingsDir, "meeting_20260101_110000.m4a").apply {
+            writeText("earlier orphan audio")
+            setLastModified(4_000L)
+        }
+
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+        val finishAEntered = CompletableDeferred<Unit>()
+        val allowFinishA = CompletableDeferred<Unit>()
+        var rowIdA: Long? = null
+        dao.onBeforeFinishMeeting = { id ->
+            if (id == rowIdA) {
+                finishAEntered.complete(Unit)
+                allowFinishA.await()
+            }
+        }
+
+        val fileA = service.startRecording()
+        assertNotNull(fileA)
+        val initialRowA = withTimeout(5_000) {
+            while (dao.allRows().none { it.audioFilePath == fileA!!.absolutePath }) {
+                kotlinx.coroutines.delay(10)
+            }
+            dao.allRows().single { it.audioFilePath == fileA!!.absolutePath }
+        }
+        rowIdA = initialRowA.id
+
+        // Stop session A while finishMeeting() blocks; stopRecording() releases the recorder promptly.
+        assertEquals(fileA, withTimeout(5_000) { service.stopRecording() })
+        withTimeout(5_000) { finishAEntered.await() }
+        assertFalse(service.isStopping.value)
+
+        // Start session B while session A's persistence job still owns fileA.
+        val fileB = service.startRecording()
+        assertNotNull(fileB)
+        assertNotEquals(fileA, fileB)
+        val initialRowB = withTimeout(5_000) {
+            while (dao.allRows().none { it.audioFilePath == fileB!!.absolutePath }) {
+                kotlinx.coroutines.delay(10)
+            }
+            dao.allRows().single { it.audioFilePath == fileB!!.absolutePath }
+        }
+
+        // Recovery must only adopt the earlier orphan; neither A (persisting) nor B (recording) may be touched.
+        assertEquals(1, repository.reconcileRecordings())
+        val rowADuringBlockedFinish = dao.getMeetingByIdDirect(initialRowA.id)
+        assertEquals(0L, rowADuringBlockedFinish?.endTime)
+        assertEquals(false, rowADuringBlockedFinish?.isDamaged)
+        assertEquals(1, dao.allRows().count { it.audioFilePath == fileA!!.absolutePath })
+        assertEquals(0L, dao.getMeetingByIdDirect(initialRowB.id)?.endTime)
+
+        // Unblock A's persistence and verify A finishes cleanly while B stays active and protected.
+        allowFinishA.complete(Unit)
+        withTimeout(5_000) {
+            repository.allMeetings.first { meetings ->
+                meetings.any { it.audioFilePath == fileA!!.absolutePath }
+            }
+        }
+
+        val rowAAfterFinish = dao.allRows().single { it.audioFilePath == fileA!!.absolutePath }
+        assertTrue(rowAAfterFinish.endTime > 0L)
+        assertFalse(rowAAfterFinish.isDamaged)
+        assertTrue(service.isRecording.value)
+
+        // Reconciling again after A unregisters must still leave B untouched.
+        assertEquals(0, repository.reconcileRecordings())
+        assertEquals(0L, dao.getMeetingByIdDirect(initialRowB.id)?.endTime)
+
+        assertEquals(fileB, withTimeout(5_000) { service.stopRecording() })
+        val visibleAfterBothStop = withTimeout(5_000) {
+            repository.allMeetings.first { meetings ->
+                meetings.any { it.audioFilePath == fileB!!.absolutePath }
+            }
+        }
+        assertEquals(
+            setOf(earlierOrphan.absolutePath, fileA!!.absolutePath, fileB!!.absolutePath),
+            visibleAfterBothStop.map { it.audioFilePath }.toSet()
+        )
+    }
+
+    @Test
+    fun reconcileRecordingsDoesNotAdoptStoppedFileWhileStartMeetingIsStillBlocked() = runBlocking {
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.Default + SupervisorJob())
+
+        val insertAEntered = CompletableDeferred<Unit>()
+        val allowInsertA = CompletableDeferred<Unit>()
+        dao.onBeforeInsertMeeting = { entity ->
+            if (entity.endTime == 0L) {
+                insertAEntered.complete(Unit)
+                allowInsertA.await()
+            }
+        }
+
+        val fileA = service.startRecording()
+        assertNotNull(fileA)
+        withTimeout(5_000) { insertAEntered.await() }
+
+        // Stop session A while startMeeting() has not inserted its row yet.
+        assertEquals(fileA, withTimeout(5_000) { service.stopRecording() })
+        assertFalse(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+
+        // Recovery must not adopt fileA as an orphan while A's detached persistence still owns it.
+        assertEquals(0, repository.reconcileRecordings())
+        assertTrue(dao.allRows().isEmpty())
+
+        allowInsertA.complete(Unit)
+        val visibleAfterUnblock = withTimeout(5_000) {
+            repository.allMeetings.first { meetings ->
+                meetings.any { it.audioFilePath == fileA!!.absolutePath }
+            }
+        }
+        val finalizedA = visibleAfterUnblock.single { it.audioFilePath == fileA!!.absolutePath }
+        assertTrue(finalizedA.endTime > 0L)
+        assertFalse(finalizedA.isDamaged)
+        assertEquals(1, dao.allRows().size)
     }
 
     private class FakeAudioRecorder : AudioRecorder {
@@ -202,6 +330,7 @@ class MeetingRecordingRecoveryRaceTest {
         var onBeforeGetUnfinishedMeetings: (suspend () -> Unit)? = null
         var onAfterGetAllAudioPathsSnapshot: (suspend () -> Unit)? = null
         var onBeforeInsertMeeting: (suspend (MeetingEntity) -> Unit)? = null
+        var onBeforeFinishMeeting: (suspend (Long) -> Unit)? = null
 
         fun allRows(): List<MeetingEntity> = synchronized(lock) { items.value.values.toList() }
 
@@ -307,6 +436,7 @@ class MeetingRecordingRecoveryRaceTest {
         }
 
         override suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean) {
+            onBeforeFinishMeeting?.invoke(id)
             synchronized(lock) {
                 items.value[id]?.let { items.value = items.value + (id to it.copy(endTime = endTime, isDamaged = isDamaged)) }
             }

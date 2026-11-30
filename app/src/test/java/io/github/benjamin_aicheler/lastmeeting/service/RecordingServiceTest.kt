@@ -472,6 +472,7 @@ class RecordingServiceTest {
         recorder.triggerError(MediaRecorder.MEDIA_ERROR_SERVER_DIED, 0)
         allowStopFinish.countDown()
         assertEquals(outputFile, manualStop.await())
+        withTimeout(5_000) { store.unregisteredSignal.await() }
 
         assertEquals(1, recorder.stopCalls)
         assertEquals(1, recorder.releaseCalls)
@@ -509,6 +510,207 @@ class RecordingServiceTest {
 
         assertEquals(fileB, service.stopRecording())
         assertEquals(listOf(1L, 2L), store.finishedIds)
+    }
+
+    @Test
+    fun blockedFinishMeetingReleasesForegroundAndAcceptsNextRecordingWithoutInterference() = runBlocking {
+        val finishAEntered = CompletableDeferred<Unit>()
+        val allowFinishA = CompletableDeferred<Unit>()
+        val unregisteredA = CompletableDeferred<Unit>()
+        val unregisteredB = CompletableDeferred<Unit>()
+        var fileA: File? = null
+        var fileB: File? = null
+
+        val store = FakeMeetingStore(
+            onFinishMeeting = { id ->
+                if (id == 1L) {
+                    finishAEntered.complete(Unit)
+                    allowFinishA.await()
+                }
+            },
+            onUnregisterLiveRecording = { file ->
+                when (file.absolutePath) {
+                    fileA?.absolutePath -> unregisteredA.complete(Unit)
+                    fileB?.absolutePath -> unregisteredB.complete(Unit)
+                }
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+        val recorderA = FakeRecorder()
+        val recorderB = FakeRecorder()
+        val recorders = ArrayDeque(listOf(recorderA, recorderB))
+        service.recorderFactory = {
+            factoryCalls++
+            recorders.removeFirst()
+        }
+
+        val notificationManager = service.getSystemService(NotificationManager::class.java)
+
+        // 1. Start session A and confirm its chronometer notification is active.
+        fileA = service.startRecording()
+        assertNotNull(fileA)
+        val notificationA = notificationManager.activeNotifications
+            .single { it.id == RecordingService.NOTIFICATION_ID }.notification
+        assertTrue(notificationA.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+
+        // 2. Stop session A while finishMeeting(1L) blocks; stopRecording() returns once recorder A is released.
+        val stoppedFileA = withTimeout(5_000) { service.stopRecording() }
+        assertEquals(fileA, stoppedFileA)
+        withTimeout(5_000) { finishAEntered.await() }
+
+        assertEquals(1, recorderA.stopCalls)
+        assertEquals(1, recorderA.releaseCalls)
+        assertFalse(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+        assertTrue(shadowOf(service).isForegroundStopped)
+        assertTrue(notificationManager.activeNotifications.none { it.id == RecordingService.NOTIFICATION_ID })
+        assertTrue(store.finishedIds.isEmpty())
+        assertTrue(store.unregisteredPaths.isEmpty())
+
+        // 3. Start session B while session A's persistence is still blocked.
+        fileB = service.startRecording()
+        assertNotNull(fileB)
+        assertNotEquals(fileA, fileB)
+        assertTrue(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+        assertFalse(shadowOf(service).isForegroundStopped)
+        val notificationB = notificationManager.activeNotifications
+            .single { it.id == RecordingService.NOTIFICATION_ID }.notification
+        assertTrue(notificationB.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+
+        // 4. Unblock session A's persistence; late completion must leave session B and its notification untouched.
+        allowFinishA.complete(Unit)
+        withTimeout(5_000) { unregisteredA.await() }
+
+        assertEquals(listOf(1L), store.finishedIds)
+        assertEquals(listOf(fileA!!.absolutePath), store.unregisteredPaths)
+        assertTrue(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+        assertEquals(0, recorderB.stopCalls)
+        assertEquals(0, recorderB.releaseCalls)
+        assertFalse(shadowOf(service).isForegroundStopped)
+        val notificationBAfterA = notificationManager.activeNotifications
+            .single { it.id == RecordingService.NOTIFICATION_ID }.notification
+        assertTrue(notificationBAfterA.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER))
+
+        // 5. Stop session B and verify it completes cleanly.
+        val stoppedFileB = withTimeout(5_000) { service.stopRecording() }
+        assertEquals(fileB, stoppedFileB)
+        withTimeout(5_000) { unregisteredB.await() }
+
+        assertEquals(listOf(1L, 2L), store.finishedIds)
+        assertEquals(listOf(fileA.absolutePath, fileB!!.absolutePath), store.unregisteredPaths)
+        assertTrue(shadowOf(service).isForegroundStopped)
+        assertTrue(notificationManager.activeNotifications.none { it.id == RecordingService.NOTIFICATION_ID })
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun runtimeRecorderErrorReportsPromptlyWhileFinishMeetingIsBlockedAndAllowsNextRecording() = runBlocking {
+        shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val finishAEntered = CompletableDeferred<Unit>()
+        val allowFinishA = CompletableDeferred<Unit>()
+        val unregisteredA = CompletableDeferred<Unit>()
+        val unregisteredB = CompletableDeferred<Unit>()
+        var fileA: File? = null
+        var fileB: File? = null
+
+        val store = FakeMeetingStore(
+            onFinishMeeting = { id ->
+                if (id == 1L) {
+                    finishAEntered.complete(Unit)
+                    allowFinishA.await()
+                }
+            },
+            onUnregisterLiveRecording = { file ->
+                when (file.absolutePath) {
+                    fileA?.absolutePath -> unregisteredA.complete(Unit)
+                    fileB?.absolutePath -> unregisteredB.complete(Unit)
+                }
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.IO + SupervisorJob())
+
+        val recorderA = FakeRecorder()
+        val recorderB = FakeRecorder()
+        val recorders = ArrayDeque(listOf(recorderA, recorderB))
+        service.recorderFactory = { recorders.removeFirst() }
+
+        fileA = service.startRecording()
+        assertNotNull(fileA)
+
+        recorderA.triggerError(MediaRecorder.MEDIA_ERROR_SERVER_DIED, 100)
+        withTimeout(5_000) { finishAEntered.await() }
+
+        // While finishMeeting(1L) is still blocked, the recorder is released, the chronometer
+        // notification is gone, and the interruption warning is already reported.
+        assertEquals(1, recorderA.stopCalls)
+        assertEquals(1, recorderA.releaseCalls)
+        assertFalse(service.isRecording.value)
+        assertFalse(service.isStopping.value)
+        assertTrue(shadowOf(service).isForegroundStopped)
+        assertEquals(R.string.msg_recording_interrupted, service.runtimeError.value)
+        assertTrue(store.finishedIds.isEmpty())
+        assertTrue(store.unregisteredPaths.isEmpty())
+
+        val notificationManager = service.getSystemService(NotificationManager::class.java)
+        val notificationsWhileBlocked = notificationManager.activeNotifications
+        assertTrue(notificationsWhileBlocked.none { it.id == RecordingService.NOTIFICATION_ID })
+        val alertNotification = notificationsWhileBlocked
+            .single { it.id == RecordingService.ALERT_NOTIFICATION_ID }.notification
+        assertEquals(
+            service.getString(R.string.notification_recording_interrupted_title),
+            alertNotification.extras.getString(Notification.EXTRA_TITLE)
+        )
+
+        // Starting session B works immediately while session A's persistence is blocked.
+        fileB = service.startRecording()
+        assertNotNull(fileB)
+        assertNotEquals(fileA, fileB)
+        assertTrue(service.isRecording.value)
+        assertNull(service.runtimeError.value)
+
+        // Unblocking session A marks row 1 damaged without disrupting session B.
+        allowFinishA.complete(Unit)
+        withTimeout(5_000) { unregisteredA.await() }
+
+        assertEquals(listOf(1L), store.finishedIds)
+        assertEquals(listOf(1L), store.damagedIds)
+        assertTrue(service.isRecording.value)
+        assertNull(service.runtimeError.value)
+        assertFalse(shadowOf(service).isForegroundStopped)
+        assertEquals(1, notificationManager.activeNotifications.count { it.id == RecordingService.NOTIFICATION_ID })
+
+        assertEquals(fileB, withTimeout(5_000) { service.stopRecording() })
+        withTimeout(5_000) { unregisteredB.await() }
+        assertEquals(listOf(1L, 2L), store.finishedIds)
+        assertEquals(listOf(1L), store.damagedIds)
+    }
+
+    @Test
+    fun emptyRecordingUnregistersLiveFileBeforeDeletingIt() = runBlocking {
+        var fileExistedDuringUnregister = false
+        val store = FakeMeetingStore(
+            onUnregisterLiveRecording = { file ->
+                fileExistedDuringUnregister = file.exists()
+            }
+        )
+        service.meetingStoreOverride = store
+        service.persistenceScopeOverride = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
+        recorder = FakeRecorder(writeEmptyOutput = true)
+
+        val outputFile = service.startRecording()
+        assertNotNull(outputFile)
+
+        service.stopRecording()
+
+        assertTrue(fileExistedDuringUnregister)
+        assertFalse(outputFile!!.exists())
+        assertEquals(listOf(1L), store.discardedIds)
+        assertEquals(listOf(outputFile.absolutePath), store.unregisteredPaths)
     }
 
     private fun assertStartupFailure(stage: String) {
@@ -599,6 +801,8 @@ class RecordingServiceTest {
 
     private class FakeMeetingStore(
         private val onStartMeeting: (suspend () -> Unit)? = null,
+        private val onFinishMeeting: (suspend (Long) -> Unit)? = null,
+        private val onUnregisterLiveRecording: ((File) -> Unit)? = null,
         private val failStartMeeting: Boolean = false
     ) : MeetingSessionStore {
         private var nextId = 1L
@@ -611,6 +815,7 @@ class RecordingServiceTest {
         val unregisteredSignal = CompletableDeferred<Unit>()
 
         override fun unregisterLiveRecording(audioFile: File) {
+            onUnregisterLiveRecording?.invoke(audioFile)
             unregisteredPaths.add(audioFile.absolutePath)
             unregisteredSignal.complete(Unit)
         }
@@ -623,6 +828,7 @@ class RecordingServiceTest {
         }
 
         override suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean) {
+            onFinishMeeting?.invoke(id)
             finishedIds.add(id)
             if (isDamaged) {
                 damagedIds.add(id)
