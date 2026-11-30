@@ -1,6 +1,7 @@
 package io.github.benjamin_aicheler.lastmeeting.repository
 
 import android.content.Context
+import android.util.Log
 import androidx.work.WorkManager
 import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.data.api.AudioFileTooLargeException
@@ -17,10 +18,17 @@ import io.github.benjamin_aicheler.lastmeeting.util.PdfExporter
 import io.github.benjamin_aicheler.lastmeeting.worker.AiProcessingWorker
 import io.github.benjamin_aicheler.lastmeeting.worker.AiTaskErrorCode
 import io.github.benjamin_aicheler.lastmeeting.worker.AiTaskException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.SimpleDateFormat
@@ -28,6 +36,14 @@ import java.util.Date
 import java.util.Locale
 
 internal class ProviderConfigurationChangedException(message: String) : IllegalStateException(message)
+
+data class PendingMeetingFinalization(
+    val rowId: Long?,
+    val audioFilePath: String,
+    val startWallTime: Long,
+    val endTime: Long,
+    val isDamaged: Boolean
+)
 
 class MeetingRepository(
     private val context: Context,
@@ -62,6 +78,9 @@ class MeetingRepository(
 ) {
 
     private val recordingRegistry = RecordingRegistry()
+    private val pendingFinalizationMutex = Mutex()
+    private val _pendingFinalizations = MutableStateFlow<List<PendingMeetingFinalization>>(emptyList())
+    val pendingFinalizations: StateFlow<List<PendingMeetingFinalization>> = _pendingFinalizations.asStateFlow()
 
     val allMeetings: Flow<List<MeetingEntity>> = meetingDao.getAllMeetings()
 
@@ -104,22 +123,20 @@ class MeetingRepository(
     ): Long {
         val path = audioFile.absolutePath
         recordingRegistry.markTouchedDuringReconciliation(path)
-        return try {
-            meetingDao.insertMeeting(
-                MeetingEntity(
-                    title = defaultTitle(startTime),
-                    startTime = startTime,
-                    endTime = endTime,
-                    audioFilePath = path,
-                    transcript = null,
-                    protocol = null,
-                    createdAt = System.currentTimeMillis(),
-                    isDamaged = isDamaged
-                )
+        val id = meetingDao.insertMeeting(
+            MeetingEntity(
+                title = defaultTitle(startTime),
+                startTime = startTime,
+                endTime = endTime,
+                audioFilePath = path,
+                transcript = null,
+                protocol = null,
+                createdAt = System.currentTimeMillis(),
+                isDamaged = isDamaged
             )
-        } finally {
-            recordingRegistry.finishLivePath(path)
-        }
+        )
+        recordingRegistry.finishLivePath(path)
+        return id
     }
 
     /**
@@ -146,11 +163,77 @@ class MeetingRepository(
     }
 
     suspend fun finishMeeting(id: Long, endTime: Long, isDamaged: Boolean = false) {
-        try {
-            meetingDao.finishMeeting(id, endTime, isDamaged)
-        } finally {
-            recordingRegistry.unregisterLiveId(id)
+        meetingDao.finishMeeting(id, endTime, isDamaged)
+        recordingRegistry.unregisterLiveId(id)
+    }
+
+    fun recordPendingFinalization(pending: PendingMeetingFinalization) {
+        _pendingFinalizations.update { current ->
+            current.filterNot { it.audioFilePath == pending.audioFilePath } + pending
         }
+    }
+
+    /**
+     * Retries persisting any finished recordings whose database finalization failed after all
+     * automatic retries. Serialized via a mutex and idempotent against existing rows so repeated
+     * manual retries cannot create duplicate meetings.
+     */
+    suspend fun retryPendingFinalizations(): Boolean = pendingFinalizationMutex.withLock {
+        val snapshot = _pendingFinalizations.value
+        if (snapshot.isEmpty()) return true
+        var allSucceeded = true
+        for (pending in snapshot) {
+            val resolved = try {
+                finalizePendingMeeting(pending)
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MeetingRepository", "Failed to retry meeting finalization for ${pending.audioFilePath}", e)
+                false
+            }
+            if (resolved) {
+                _pendingFinalizations.update { current ->
+                    current.filterNot { it.audioFilePath == pending.audioFilePath }
+                }
+            } else {
+                allSucceeded = false
+            }
+        }
+        allSucceeded
+    }
+
+    private suspend fun finalizePendingMeeting(pending: PendingMeetingFinalization) {
+        val audioFile = File(pending.audioFilePath)
+        if (!audioFile.exists() || audioFile.length() == 0L) {
+            return
+        }
+        val rowId = pending.rowId
+        if (rowId != null) {
+            val existing = meetingDao.getMeetingByIdDirect(rowId)
+            when {
+                existing != null && existing.endTime > 0L -> return
+                existing != null -> {
+                    finishMeeting(rowId, pending.endTime, isDamaged = pending.isDamaged)
+                    return
+                }
+            }
+        }
+        val unfinishedByPath = meetingDao.getUnfinishedMeetings()
+            .firstOrNull { it.audioFilePath == pending.audioFilePath }
+        if (unfinishedByPath != null) {
+            finishMeeting(unfinishedByPath.id, pending.endTime, isDamaged = pending.isDamaged)
+            return
+        }
+        if (pending.audioFilePath in meetingDao.getAllAudioPaths()) {
+            return
+        }
+        createMeeting(
+            audioFile = audioFile,
+            startTime = pending.startWallTime,
+            endTime = pending.endTime,
+            isDamaged = pending.isDamaged
+        )
     }
 
     /** Drops the row of a recording that never produced playable audio. */
@@ -189,6 +272,9 @@ class MeetingRepository(
                 } else {
                     meetingDao.deleteMeeting(meeting.id)
                 }
+                _pendingFinalizations.update { current ->
+                    current.filterNot { it.audioFilePath == meeting.audioFilePath }
+                }
                 changes++
             }
 
@@ -217,6 +303,9 @@ class MeetingRepository(
                             isDamaged = true
                         )
                     )
+                    _pendingFinalizations.update { current ->
+                        current.filterNot { it.audioFilePath == orphan.absolutePath }
+                    }
                     changes++
                 }
 

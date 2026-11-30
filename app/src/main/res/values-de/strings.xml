@@ -17,6 +17,11 @@
     <string name="msg_recording_permission_required">Für die Aufnahme ist die Mikrofonberechtigung erforderlich. Bitte erlauben Sie den Mikrofonzugriff und versuchen Sie es erneut.</string>
     <string name="msg_recording_interrupted">Die Aufnahme wurde aufgrund eines Audiofehlers unerwartet beendet. Bereits aufgezeichnetes Audio wurde gespeichert und als beschädigt markiert.</string>
     <string name="notification_recording_interrupted_title">Aufnahme unterbrochen</string>
+    <string name="notification_recording_save_pending_title">Speichern der Aufnahme ausstehend</string>
+    <string name="msg_recording_save_pending">Eine beendete Aufnahme konnte noch nicht in der Sitzungsliste gespeichert werden. Die Audiodatei wurde sicher behalten.</string>
+    <string name="action_retry_save">Erneut speichern</string>
+    <string name="msg_recording_save_retry_failed">Die Aufnahme konnte weiterhin nicht gespeichert werden. Bitte versuchen Sie es erneut.</string>
+    <string name="msg_recording_save_retry_success">Ausstehende Aufnahme gespeichert.</string>
     <string name="warning_recording_damaged">Aufnahme ist möglicherweise beschädigt oder unvollständig</string>
     <string name="warning_recording_damaged_details">Diese Aufnahme wurde beim Stoppen nicht sauber abgeschlossen. Die Audiodatei ist möglicherweise abgeschnitten oder nicht abspielbar, kann aber weiterhin exportiert, geteilt oder gelöscht werden.</string>
     <string name="notification_channel_recording_name">Sitzungsaufnahme</string>

@@ -17,6 +17,11 @@
     <string name="msg_recording_permission_required">Microphone permission is required to record. Please allow microphone access and try again.</string>
     <string name="msg_recording_interrupted">Recording stopped unexpectedly due to an audio error. Any captured audio was saved and marked as damaged.</string>
     <string name="notification_recording_interrupted_title">Recording interrupted</string>
+    <string name="notification_recording_save_pending_title">Recording save pending</string>
+    <string name="msg_recording_save_pending">A finished recording could not be saved to the meeting list yet. The audio file was kept safe.</string>
+    <string name="action_retry_save">Retry save</string>
+    <string name="msg_recording_save_retry_failed">Still could not save the recording. Please try again.</string>
+    <string name="msg_recording_save_retry_success">Pending recording saved.</string>
     <string name="warning_recording_damaged">Recording may be damaged or incomplete</string>
     <string name="warning_recording_damaged_details">This recording did not finalize cleanly when stopped. The audio file may be truncated or unplayable, but you can still export, share, or delete it.</string>
     <string name="notification_channel_recording_name">Meeting Recording</string>
