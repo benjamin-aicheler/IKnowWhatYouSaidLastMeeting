@@ -37,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -328,6 +329,160 @@ class SettingsViewModelDraftTest {
         assertEquals("sk-initial", viewModel.apiKeyState.text.toString())
     }
 
+    @Test
+    fun reconcilesNormalizedBaseUrlAfterConcurrentModelEditIsReverted() = runBlocking {
+        val saveStarted = CompletableDeferred<Unit>()
+        val allowSaveFinish = CompletableDeferred<Unit>()
+        val store = FakeSettingsStore(
+            onSave = {
+                saveStarted.complete(Unit)
+                allowSaveFinish.await()
+            }
+        )
+        val viewModel = SettingsViewModel(
+            app = app,
+            repository = store,
+            apiClient = OpenAiApiClient()
+        ).also { viewModelStore.put("reconcile-url-model", it) }
+
+        store.emit(initialSettings())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Submit a URL without trailing slash (normalized during Save to include trailing slash).
+        viewModel.onBaseUrlChanged("https://custom.example/v1")
+        viewModel.saveSettings()
+        shadowOf(Looper.getMainLooper()).idle()
+        saveStarted.await()
+        assertTrue(viewModel.uiState.value.isSaving)
+
+        // Concurrently edit protocolModel while Save is suspended.
+        viewModel.onProtocolModelChanged("gpt-4.1")
+        allowSaveFinish.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertFalse(viewModel.uiState.value.isSaving)
+        assertEquals("https://custom.example/v1/", viewModel.uiState.value.baseline?.baseUrl)
+        assertEquals("https://custom.example/v1/", viewModel.uiState.value.draft.baseUrl)
+        assertEquals("gpt-4.1", viewModel.uiState.value.draft.protocolModel)
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+
+        // Reverting the intervening model edit leaves Settings completely clean.
+        viewModel.onProtocolModelChanged("gpt-4o-mini")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(viewModel.uiState.value.hasUnsavedChanges)
+        viewModel.requestDiscardDialog()
+        assertFalse(viewModel.uiState.value.showDiscardDialog)
+    }
+
+    @Test
+    fun preservesConcurrentEditsAcrossAllFieldsWhileReconcilingUnchangedFields() = runBlocking {
+        val save1Started = CompletableDeferred<Unit>()
+        val allowSave1 = CompletableDeferred<Unit>()
+        val save2Started = CompletableDeferred<Unit>()
+        val allowSave2 = CompletableDeferred<Unit>()
+        var saveCall = 0
+        val store = FakeSettingsStore(
+            onSave = {
+                saveCall++
+                if (saveCall == 1) {
+                    save1Started.complete(Unit)
+                    allowSave1.await()
+                } else {
+                    save2Started.complete(Unit)
+                    allowSave2.await()
+                }
+            }
+        )
+        val viewModel = SettingsViewModel(
+            app = app,
+            repository = store,
+            apiClient = OpenAiApiClient()
+        ).also { viewModelStore.put("reconcile-all-fields", it) }
+
+        store.emit(initialSettings())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // 1. Submit un-normalized URL and padded API key, then concurrently edit mode, models, and prompts.
+        viewModel.onBaseUrlChanged("https://normalized.example/v1")
+        viewModel.onApiKeyChanged("  sk-trimmed  ")
+        viewModel.saveSettings()
+        shadowOf(Looper.getMainLooper()).idle()
+        save1Started.await()
+
+        viewModel.onTranscriptionModeChanged(TranscriptionMode.AUDIO_TRANSCRIPTIONS)
+        viewModel.onTranscriptionModelChanged("whisper-large-v3")
+        viewModel.onProtocolModelChanged("gpt-4.1")
+        viewModel.onTranscriptionPromptChanged("Custom transcribe")
+        viewModel.onProtocolPromptChanged("Custom protocol")
+
+        allowSave1.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        // Unchanged fields adopted persisted/normalized values; newer edits survived.
+        assertEquals("https://normalized.example/v1/", viewModel.uiState.value.draft.baseUrl)
+        assertEquals("sk-trimmed", viewModel.uiState.value.draft.apiKey)
+        assertEquals("sk-trimmed", viewModel.apiKeyState.text.toString())
+        assertEquals(TranscriptionMode.AUDIO_TRANSCRIPTIONS, viewModel.uiState.value.draft.transcriptionMode)
+        assertEquals("whisper-large-v3", viewModel.uiState.value.draft.transcriptionModel)
+        assertEquals("gpt-4.1", viewModel.uiState.value.draft.protocolModel)
+        assertEquals("Custom transcribe", viewModel.uiState.value.draft.transcriptionPrompt)
+        assertEquals("Custom protocol", viewModel.uiState.value.draft.protocolPrompt)
+
+        // 2. Submit again, then concurrently edit URL and API key directly in TextFieldState.
+        viewModel.saveSettings()
+        shadowOf(Looper.getMainLooper()).idle()
+        save2Started.await()
+
+        viewModel.onBaseUrlChanged("https://newer.example/v2")
+        viewModel.apiKeyState.setTextAndPlaceCursorAtEnd("sk-newer-key")
+        allowSave2.complete(Unit)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertEquals("https://newer.example/v2", viewModel.uiState.value.draft.baseUrl)
+        assertEquals("sk-newer-key", viewModel.uiState.value.draft.apiKey)
+        assertEquals("sk-newer-key", viewModel.apiKeyState.text.toString())
+        assertEquals(TranscriptionMode.AUDIO_TRANSCRIPTIONS, viewModel.uiState.value.baseline?.transcriptionMode)
+        assertEquals("gpt-4.1", viewModel.uiState.value.baseline?.protocolModel)
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+    }
+
+    @Test
+    fun failedSaveKeepsOriginalDirtyDraftWithoutTreatingItAsPersisted() = runBlocking {
+        val store = FakeSettingsStore(
+            onSave = { throw IOException("DataStore write failed") }
+        )
+        val viewModel = SettingsViewModel(
+            app = app,
+            repository = store,
+            apiClient = OpenAiApiClient()
+        ).also { viewModelStore.put("failed-save", it) }
+
+        store.emit(initialSettings())
+        shadowOf(Looper.getMainLooper()).idle()
+
+        viewModel.onBaseUrlChanged("https://unsaved.example/v1")
+        viewModel.onProtocolModelChanged("gpt-4.1")
+
+        val previousHandler = Thread.getDefaultUncaughtExceptionHandler()
+        val caught = mutableListOf<Throwable>()
+        Thread.setDefaultUncaughtExceptionHandler { _, throwable -> caught += throwable }
+        try {
+            viewModel.saveSettings()
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
+
+        assertEquals(0, store.saveCount)
+        assertFalse(viewModel.uiState.value.isSaving)
+        assertEquals("https://initial.example/v1/", viewModel.uiState.value.baseline?.baseUrl)
+        assertEquals("gpt-4o-mini", viewModel.uiState.value.baseline?.protocolModel)
+        assertEquals("https://unsaved.example/v1", viewModel.uiState.value.draft.baseUrl)
+        assertEquals("gpt-4.1", viewModel.uiState.value.draft.protocolModel)
+        assertTrue(viewModel.uiState.value.hasUnsavedChanges)
+        assertTrue(caught.any { it is IOException })
+    }
+
     private fun initialSettings() = ApiSettings(
         baseUrl = "https://initial.example/v1/",
         apiKey = "sk-initial",
@@ -363,13 +518,13 @@ class SettingsViewModelDraftTest {
             saveCount++
             flow.emit(
                 ApiSettings(
-                    baseUrl = baseUrl,
-                    apiKey = apiKey,
+                    baseUrl = baseUrl.trim(),
+                    apiKey = apiKey.trim(),
                     transcriptionMode = transcriptionMode,
-                    transcriptionModel = transcriptionModel,
-                    protocolModel = protocolModel,
-                    transcriptionPrompt = transcriptionPrompt,
-                    protocolPrompt = protocolPrompt
+                    transcriptionModel = transcriptionModel.trim(),
+                    protocolModel = protocolModel.trim(),
+                    transcriptionPrompt = transcriptionPrompt.trim(),
+                    protocolPrompt = protocolPrompt.trim()
                 )
             )
         }
