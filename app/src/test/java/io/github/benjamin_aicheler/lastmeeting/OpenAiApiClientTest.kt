@@ -47,6 +47,7 @@ import java.io.InterruptedIOException
 import java.io.RandomAccessFile
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -1304,5 +1305,172 @@ class OpenAiApiClientTest {
         } finally {
             audioFile.delete()
         }
+    }
+
+    @Test
+    fun queuedConnectionTestTimesOutWithoutRunningWhenAllHostSlotsAreHeld() = runBlocking {
+        val maxPerHost = 5
+        val backgroundEntered = CountDownLatch(maxPerHost)
+        val releaseBackground = CountDownLatch(1)
+        val modelsInterceptorCalls = AtomicInteger(0)
+
+        val sharedClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.endsWith("/models")) {
+                    modelsInterceptorCalls.incrementAndGet()
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"data":[{"id":"gpt-4o"}]}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    backgroundEntered.countDown()
+                    check(releaseBackground.await(10, TimeUnit.SECONDS)) { "Timed out waiting to release background slots" }
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"choices":[{"message":{"content":"background ok"},"finish_reason":"stop"}]}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                }
+            })
+            .build()
+
+        val apiClient = OpenAiApiClient(
+            testConnectionTimeoutSeconds = 1L,
+            httpClient = sharedClient
+        )
+
+        val backgroundJobs = List(maxPerHost) { idx ->
+            async(Dispatchers.IO) {
+                apiClient.generateFromText(
+                    baseUrl = "https://busy.example.com/v1/",
+                    apiKey = "sk-test",
+                    model = "gpt-4o-mini",
+                    systemPrompt = "Summarize",
+                    userText = "Meeting $idx"
+                )
+            }
+        }
+
+        try {
+            assertTrue(backgroundEntered.await(5, TimeUnit.SECONDS))
+
+            val startedNs = System.nanoTime()
+            val timeoutResult = apiClient.testConnection(
+                baseUrl = "https://busy.example.com/v1/",
+                apiKey = "sk-test"
+            )
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNs)
+
+            assertTrue("Expected queued connection test to fail on timeout, got $timeoutResult", timeoutResult.isFailure)
+            val error = timeoutResult.exceptionOrNull()
+            assertTrue("Expected SocketTimeoutException, got $error", error is SocketTimeoutException)
+            assertTrue("Expected timeout within 2500ms, took ${elapsedMs}ms", elapsedMs < 2_500L)
+            assertEquals(0, modelsInterceptorCalls.get())
+        } finally {
+            releaseBackground.countDown()
+        }
+
+        // All unrelated background calls complete normally and the timed-out queued call never runs.
+        val backgroundResults = backgroundJobs.map { it.await() }
+        assertTrue(backgroundResults.all { it.isSuccess })
+        delay(100)
+        assertEquals(0, modelsInterceptorCalls.get())
+
+        // Once slots are free, a prompt connection test succeeds normally.
+        val followUp = apiClient.testConnection(
+            baseUrl = "https://busy.example.com/v1/",
+            apiKey = "sk-test"
+        )
+        assertTrue("Expected follow-up connection test to succeed, got $followUp", followUp.isSuccess)
+        assertEquals(1, modelsInterceptorCalls.get())
+    }
+
+    @Test
+    fun parentCancellationDuringQueuedConnectionTestPropagatesAndCancelsQueuedCall() = runBlocking {
+        val maxPerHost = 5
+        val backgroundEntered = CountDownLatch(maxPerHost)
+        val releaseBackground = CountDownLatch(1)
+        val modelsInterceptorCalls = AtomicInteger(0)
+
+        val sharedClient = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.endsWith("/models")) {
+                    modelsInterceptorCalls.incrementAndGet()
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body("""{"data":[{"id":"gpt-4o"}]}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    backgroundEntered.countDown()
+                    check(releaseBackground.await(10, TimeUnit.SECONDS))
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(
+                            """{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"""
+                                .toResponseBody("application/json".toMediaType())
+                        )
+                        .build()
+                }
+            })
+            .build()
+
+        val apiClient = OpenAiApiClient(
+            testConnectionTimeoutSeconds = 15L,
+            httpClient = sharedClient
+        )
+
+        val backgroundJobs = List(maxPerHost) { idx ->
+            async(Dispatchers.IO) {
+                apiClient.generateFromText(
+                    baseUrl = "https://cancel.example.com/v1/",
+                    apiKey = "sk-test",
+                    model = "gpt-4o-mini",
+                    systemPrompt = "Summarize",
+                    userText = "Meeting $idx"
+                )
+            }
+        }
+
+        var caughtCancellation = false
+        try {
+            assertTrue(backgroundEntered.await(5, TimeUnit.SECONDS))
+            val testJob = async(Dispatchers.IO) {
+                try {
+                    apiClient.testConnection(
+                        baseUrl = "https://cancel.example.com/v1/",
+                        apiKey = "sk-test"
+                    )
+                } catch (e: CancellationException) {
+                    caughtCancellation = true
+                    throw e
+                }
+            }
+            delay(100)
+            testJob.cancel()
+            testJob.join()
+            assertTrue("Expected parent CancellationException to propagate", caughtCancellation)
+        } finally {
+            releaseBackground.countDown()
+        }
+
+        assertTrue(backgroundJobs.all { it.await().isSuccess })
+        delay(100)
+        assertEquals(0, modelsInterceptorCalls.get())
     }
 }

@@ -2,6 +2,7 @@ package io.github.benjamin_aicheler.lastmeeting.ui.settings
 
 import android.app.Application
 import android.os.Looper
+import androidx.lifecycle.ViewModelStore
 import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.data.api.ApiHttpException
 import io.github.benjamin_aicheler.lastmeeting.data.api.InvalidApiKeyException
@@ -13,6 +14,7 @@ import io.github.benjamin_aicheler.lastmeeting.data.preferences.SettingsStore
 import io.github.benjamin_aicheler.lastmeeting.data.preferences.TranscriptionMode
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +29,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.MediaType.Companion.toMediaType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -34,6 +37,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
@@ -140,5 +145,132 @@ class SettingsViewModelConnectionErrorTest {
         assertEquals(context.getString(R.string.msg_connection_test_invalid_api_key), emitted)
         assertEquals(0, networkCalls.get())
         assertFalse(viewModel.uiState.value.isTestingConnection)
+    }
+
+    @Test
+    fun queuedConnectionTestReportsTimeoutStopsProgressAndLeavingCancelsWithoutRunning() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val maxPerHost = 5
+        val backgroundEntered = CountDownLatch(maxPerHost)
+        val releaseBackground = CountDownLatch(1)
+        val modelsCalls = AtomicInteger()
+
+        val sharedHttpClient = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val req = chain.request()
+            if (req.url.encodedPath.endsWith("/models")) {
+                modelsCalls.incrementAndGet()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body("""{"data":[{"id":"gpt-4o"}]}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            } else {
+                backgroundEntered.countDown()
+                check(releaseBackground.await(10, TimeUnit.SECONDS))
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+        }).build()
+
+        val apiClient = OpenAiApiClient(
+            testConnectionTimeoutSeconds = 1L,
+            httpClient = sharedHttpClient
+        )
+        val settingsFlow = MutableStateFlow(
+            ApiSettings(
+                baseUrl = "https://busy-vm.example.com/v1/",
+                apiKey = "sk-valid-key",
+                transcriptionMode = TranscriptionMode.AUTO,
+                transcriptionModel = "gpt-4o-mini-transcribe",
+                protocolModel = "gpt-4o-mini",
+                transcriptionPrompt = "Transcribe",
+                protocolPrompt = "Summarize"
+            )
+        )
+        val store = object : SettingsStore {
+            override val settingsFlow: Flow<ApiSettings> = settingsFlow
+            override suspend fun saveSettings(
+                baseUrl: String,
+                apiKey: String,
+                transcriptionMode: TranscriptionMode,
+                transcriptionModel: String,
+                protocolModel: String,
+                transcriptionPrompt: String,
+                protocolPrompt: String
+            ) = Unit
+        }
+        val viewModelStore = ViewModelStore()
+        val backgroundJobs = List(maxPerHost) { idx ->
+            async(Dispatchers.IO) {
+                apiClient.generateFromText(
+                    baseUrl = "https://busy-vm.example.com/v1/",
+                    apiKey = "sk-valid-key",
+                    model = "gpt-4o-mini",
+                    systemPrompt = "Summarize",
+                    userText = "Meeting $idx"
+                )
+            }
+        }
+
+        try {
+            assertTrue(backgroundEntered.await(5, TimeUnit.SECONDS))
+            val viewModel = SettingsViewModel(
+                app = context,
+                repository = store,
+                apiClient = apiClient
+            ).also { viewModelStore.put("timeout-vm", it) }
+            shadowOf(Looper.getMainLooper()).idle()
+
+            val message = CompletableDeferred<String>()
+            val collector = launch(Dispatchers.Main.immediate) {
+                viewModel.messageFlow.collect {
+                    if (!message.isCompleted) message.complete(it)
+                }
+            }
+
+            viewModel.testConnection()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(viewModel.uiState.value.isTestingConnection)
+
+            val emitted = withTimeout(3_000) {
+                while (!message.isCompleted || viewModel.uiState.value.isTestingConnection) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    delay(10)
+                }
+                message.await()
+            }
+            collector.cancel()
+
+            assertFalse(viewModel.uiState.value.isTestingConnection)
+            assertEquals(
+                context.getString(R.string.msg_connection_test_network_failed, "Connection test timed out."),
+                emitted
+            )
+            assertEquals(0, modelsCalls.get())
+
+            // Start a second queued test and leave the screen before timeout -> cancels cleanly.
+            viewModel.testConnection()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(viewModel.uiState.value.isTestingConnection)
+            viewModelStore.clear()
+            shadowOf(Looper.getMainLooper()).idle()
+        } finally {
+            viewModelStore.clear()
+            releaseBackground.countDown()
+        }
+
+        assertTrue(backgroundJobs.all { it.await().isSuccess })
+        delay(100)
+        assertEquals(0, modelsCalls.get())
     }
 }

@@ -6,6 +6,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -15,6 +16,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Interceptor
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
@@ -27,6 +29,7 @@ import okhttp3.Response
 import okio.BufferedSink
 import java.io.File
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -193,11 +196,24 @@ class OpenAiApiClient(
     internal val mainHttpClient: OkHttpClient
         get() = client
 
+    private val testConnectionTimeoutMs: Long =
+        TimeUnit.SECONDS.toMillis(testConnectionTimeoutSeconds).coerceAtLeast(1L)
+
     internal val testConnectionClient: OkHttpClient = client.newBuilder()
         .connectTimeout(testConnectionTimeoutSeconds, TimeUnit.SECONDS)
         .readTimeout(testConnectionTimeoutSeconds, TimeUnit.SECONDS)
         .writeTimeout(testConnectionTimeoutSeconds, TimeUnit.SECONDS)
         .callTimeout(testConnectionTimeoutSeconds, TimeUnit.SECONDS)
+        .apply {
+            // Abort cancelled queued calls before any application interceptor or network I/O runs
+            // when OkHttp later promotes them from the shared Dispatcher queue.
+            interceptors().add(0, Interceptor { chain ->
+                if (chain.call().isCanceled()) {
+                    throw IOException("Canceled")
+                }
+                chain.proceed(chain.request())
+            })
+        }
         .build()
 
     suspend fun transcribeAudio(
@@ -329,23 +345,27 @@ class OpenAiApiClient(
                 .get()
                 .build()
 
-            executeCancellableCall(testConnectionClient, request) { response ->
-                val responseBody = response.body.string()
-                if (!response.isSuccessful) {
-                    val httpError = parseErrorException(response.code, response.message, responseBody)
-                    if (response.code == 404 || response.code == 405 || response.code == 501) {
-                        return@executeCancellableCall Result.failure(
-                            UnsupportedModelsEndpointException(
-                                response.code,
-                                httpError.message ?: "HTTP ${response.code}"
+            // Enforce an end-to-end deadline that includes OkHttp dispatcher queue time;
+            // withTimeoutOrNull cancels only on its own timer while propagating parent cancellation.
+            withTimeoutOrNull(testConnectionTimeoutMs) {
+                executeCancellableCall(testConnectionClient, request) { response ->
+                    val responseBody = response.body.string()
+                    if (!response.isSuccessful) {
+                        val httpError = parseErrorException(response.code, response.message, responseBody)
+                        if (response.code == 404 || response.code == 405 || response.code == 501) {
+                            return@executeCancellableCall Result.failure(
+                                UnsupportedModelsEndpointException(
+                                    response.code,
+                                    httpError.message ?: "HTTP ${response.code}"
+                                )
                             )
-                        )
+                        }
+                        return@executeCancellableCall Result.failure(httpError)
                     }
-                    return@executeCancellableCall Result.failure(httpError)
+                    validateModelsListResponse(response.body.contentType(), responseBody)
+                    Result.success(Unit)
                 }
-                validateModelsListResponse(response.body.contentType(), responseBody)
-                Result.success(Unit)
-            }
+            } ?: Result.failure(SocketTimeoutException("Connection test timed out."))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
