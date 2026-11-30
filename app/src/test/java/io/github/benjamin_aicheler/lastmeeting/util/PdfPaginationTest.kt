@@ -73,4 +73,27 @@ class PdfPaginationTest {
         assertTrue(slices.isEmpty())
         assertEquals(128f, finalY, 0.001f)
     }
+
+    @Test
+    fun paginateLinesAccountsForTopAndBottomOverhangAtPageBoundaries() {
+        // Remaining space on page 1: 802 - 762 = 40pt.
+        // Line 0 (20pt) fits, line 1 (20pt + 6pt bottom overhang = 26pt) exceeds 40pt and moves to page 2.
+        val lines = listOf(
+            LineMetrics(height = 20f, topOverhang = 0f, bottomOverhang = 0f),
+            LineMetrics(height = 20f, topOverhang = 4f, bottomOverhang = 6f),
+            LineMetrics(height = 20f, topOverhang = 0f, bottomOverhang = 0f)
+        )
+        val (slices, finalY) = PdfExporter.paginateLines(
+            lines = lines,
+            currentY = 762f,
+            pageTopY = 40f,
+            pageBottomY = 802f
+        )
+
+        assertEquals(2, slices.size)
+        assertEquals(PaginatedLineSlice(startLine = 0, endLine = 0, startsOnNewPage = false, height = 20f), slices[0])
+        // On page 2, slice starts at line 1 (4pt top overhang) and ends at line 2 (0pt bottom overhang): 4 + 20 + 20 = 44pt.
+        assertEquals(PaginatedLineSlice(startLine = 1, endLine = 2, startsOnNewPage = true, height = 44f), slices[1])
+        assertEquals(84f, finalY, 0.001f)
+    }
 }
