@@ -224,8 +224,8 @@ class RecordingService : Service() {
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start recording", e)
             releaseRecorder(pendingRecorder)
-            pendingFile?.delete()
             pendingFile?.let { file -> storePair?.second?.unregisterLiveRecording(file) }
+            pendingFile?.delete()
             synchronized(stateLock) {
                 activeSession = null
                 _isRecording.value = false
@@ -243,11 +243,15 @@ class RecordingService : Service() {
         }
     }
 
-    /** Stops the recording without blocking the caller; finalization runs in the persistence scope. */
+    /** Stops the recording without blocking the caller; recorder teardown and persistence run asynchronously. */
     fun requestStop() {
         beginStopSession(expectedSession = null, forceDamaged = false)
     }
 
+    /**
+     * Stops and releases the active recorder and returns its output file once the service is ready
+     * for another session. Meeting-row persistence continues independently on the persistence scope.
+     */
     suspend fun stopRecording(): File? {
         return beginStopSession(expectedSession = null, forceDamaged = false)?.await()
     }
@@ -306,11 +310,13 @@ class RecordingService : Service() {
         val endTime = System.currentTimeMillis()
         val finalizationScope = session.storePair?.first ?: resolvePersistenceScope()
 
-        // Hand off stop/release and row persistence to the application IO scope before any
-        // suspension point so an onDestroy() timeout cannot abandon finalization or unpinning.
+        // Hand off recorder stop/release to the persistence scope before any suspension point so
+        // an onDestroy() timeout cannot abandon container finalization. Row persistence is launched
+        // separately once the recorder is released so blocked database I/O cannot hold the
+        // foreground notification, runtime interruption alert, or next-recording gate.
         finalizationScope.launch {
+            var stopFailed = forceDamaged
             try {
-                var stopFailed = forceDamaged
                 try {
                     session.recorder.stop()
                 } catch (e: Exception) {
@@ -318,40 +324,6 @@ class RecordingService : Service() {
                     Log.e(TAG, "Failed to stop MediaRecorder cleanly", e)
                 } finally {
                     releaseRecorder(session.recorder)
-                }
-
-                val store = session.storePair?.second
-                val audioFile = session.outputFile
-                if (store != null) {
-                    try {
-                        val insertResult = session.pendingMeetingRow?.await()
-                        if (audioFile.exists() && audioFile.length() > 0L) {
-                            when (insertResult) {
-                                is RowInsertResult.Inserted ->
-                                    store.finishMeeting(insertResult.rowId, endTime, isDamaged = stopFailed)
-                                RowInsertResult.Failed, null ->
-                                    store.createMeeting(
-                                        audioFile,
-                                        session.startWallTime,
-                                        endTime,
-                                        isDamaged = stopFailed
-                                    )
-                            }
-                        } else {
-                            if (insertResult is RowInsertResult.Inserted) {
-                                store.discardMeeting(insertResult.rowId)
-                            }
-                            if (audioFile.exists() && audioFile.length() == 0L) {
-                                audioFile.delete()
-                            }
-                        }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to finalize meeting row", e)
-                    } finally {
-                        store.unregisterLiveRecording(audioFile)
-                    }
                 }
 
                 if (forceDamaged) {
@@ -369,6 +341,12 @@ class RecordingService : Service() {
                         stopSelf()
                     }
                 }
+                launchSessionPersistence(
+                    scope = finalizationScope,
+                    session = session,
+                    endTime = endTime,
+                    stopFailed = stopFailed
+                )
                 deferred.complete(session.outputFile)
             }
         }
@@ -552,6 +530,54 @@ class RecordingService : Service() {
         const val ALERT_NOTIFICATION_ID = 1002
         const val ACTION_START_RECORDING = "io.github.benjamin_aicheler.lastmeeting.action.START_RECORDING"
         const val ACTION_STOP_RECORDING = "io.github.benjamin_aicheler.lastmeeting.action.STOP_RECORDING"
+
+        private fun launchSessionPersistence(
+            scope: CoroutineScope,
+            session: RecordingSession,
+            endTime: Long,
+            stopFailed: Boolean
+        ) {
+            val store = session.storePair?.second ?: return
+            val audioFile = session.outputFile
+            val startWallTime = session.startWallTime
+            val pendingMeetingRow = session.pendingMeetingRow
+
+            scope.launch {
+                var deleteEmptyFile = false
+                try {
+                    val insertResult = pendingMeetingRow?.await()
+                    if (audioFile.exists() && audioFile.length() > 0L) {
+                        when (insertResult) {
+                            is RowInsertResult.Inserted ->
+                                store.finishMeeting(insertResult.rowId, endTime, isDamaged = stopFailed)
+                            RowInsertResult.Failed, null ->
+                                store.createMeeting(
+                                    audioFile,
+                                    startWallTime,
+                                    endTime,
+                                    isDamaged = stopFailed
+                                )
+                        }
+                    } else {
+                        if (insertResult is RowInsertResult.Inserted) {
+                            store.discardMeeting(insertResult.rowId)
+                        }
+                        deleteEmptyFile = audioFile.exists() && audioFile.length() == 0L
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.e(TAG, "Failed to finalize meeting row", e)
+                } finally {
+                    // Unregister before deleting an empty file so a concurrent new recording
+                    // cannot reuse the same filename and have its live registration cleared.
+                    store.unregisterLiveRecording(audioFile)
+                    if (deleteEmptyFile && audioFile.exists() && audioFile.length() == 0L) {
+                        audioFile.delete()
+                    }
+                }
+            }
+        }
 
         internal fun createUniqueRecordingFile(recordingsDir: File): File {
             check(recordingsDir.isDirectory || recordingsDir.mkdirs()) { "Cannot create recordings directory" }

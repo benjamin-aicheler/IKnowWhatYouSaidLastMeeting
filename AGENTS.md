@@ -28,6 +28,7 @@
 - The meeting row is inserted as soon as the recorder runs, not after it stops, so an interrupted recording keeps a meeting instead of leaving an audio file nothing points at.
 - `endTime = 0` marks a running recording. `getAllMeetings()` filters `endTime > 0`, so a running recording never appears in the list and cannot be deleted while the microphone is open.
 - `MeetingRepository.finishMeeting()` closes the row on stop. The insert is kept as a `Deferred` and awaited rather than matched back by file path — a slow insert must not produce a second row for the same file. If the insert failed, stop falls back to `createMeeting()`; a recording that produced no usable audio discards its row.
+- Recorder teardown (`stop()`/`release()`, runtime interruption reporting, clearing `_isStopping`/`stoppingDeferred`, and `stopForeground()`/`stopSelf()`) completes independently of database persistence. Row persistence runs detached on `applicationScope` with only the stopped session's own state so blocked DB work cannot hold the foreground notification or block a new recording, late completion cannot disturb a newer session, and `RecordingRegistry` keeps the file pinned against recovery until persistence finishes (unregistering before deleting empty files).
 - `reconcileRecordings()` runs in `LastMeetingApp.onCreate`: unfinished rows are closed from the audio file's last modification time, rows whose file vanished are deleted, and `.m4a` files without a row are adopted (visible and deletable). It never deletes files from storage and is idempotent.
 
 ### Backup
