@@ -18,7 +18,7 @@
 | Database / storage | Room SQLite (schema `v4`, KSP `2.3.14`), Jetpack DataStore Preferences, app-private `.m4a` files | `Room 2.8.5`, `DataStore 1.3.0` |
 | Networking & JSON | OkHttp + `kotlinx-serialization-json` | `5.5.1`, `1.13.0` |
 | Background work | Android `ForegroundService` (`microphone`) + AndroidX `WorkManager` (`dataSync`) | `WorkManager 2.12.0` |
-| Package / build manager | Gradle Wrapper + Android Gradle Plugin (`gradle/libs.versions.toml`) + Dependabot | `Gradle 9.9.2`, `AGP 9.5.2` |
+| Package / build manager | Gradle Wrapper + Android Gradle Plugin (`gradle/libs.versions.toml`) + Dependabot | `Gradle 9.9.2`, `AGP 9.5.3` |
 | Testing | JUnit 4, Robolectric, `androidx.work:work-testing`, Espresso, Compose UI Test JUnit4 | `JUnit 4.13.2`, `Robolectric 4.18.1` |
 | CI/CD | GitHub Actions (`.github/workflows/android-ci.yml`) | `ubuntu-latest`, Temurin JDK `21` |
 | Hosting / runtime | On-device Android `8.0+` client only (zero server backend) | Android `8.0–16+` |
