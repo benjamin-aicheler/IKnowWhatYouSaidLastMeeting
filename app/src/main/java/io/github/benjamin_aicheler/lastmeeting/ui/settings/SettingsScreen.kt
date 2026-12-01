@@ -71,8 +71,6 @@ fun SettingsScreen(
         }
     }
 
-    val hasUnsavedChanges = uiState.hasUnsavedChanges(viewModel.apiKeyState.text)
-
     fun handleBackPress() {
         if (viewModel.hasUnsavedChanges()) {
             viewModel.requestDiscardDialog()
@@ -81,9 +79,9 @@ fun SettingsScreen(
         }
     }
 
-    BackHandler(enabled = hasUnsavedChanges) {
-        viewModel.requestDiscardDialog()
-    }
+    // Keep system Back unconditionally enabled so key-only edits made before recomposition
+    // run the same live-draft check as toolbar Back instead of falling through to NavHost.
+    BackHandler(onBack = ::handleBackPress)
 
     LaunchedEffect(Unit) {
         viewModel.messageFlow.collect { message ->

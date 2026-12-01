@@ -3,6 +3,7 @@ package io.github.benjamin_aicheler.lastmeeting.ui
 import android.app.Application
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,6 +28,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
+import androidx.test.espresso.Espresso.pressBack
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.benjamin_aicheler.lastmeeting.R
@@ -223,6 +225,89 @@ class SecureTextFieldAndSeekBarTest {
                 .isEmpty()
         )
         assertEquals(1, navigatedBackCount)
+    }
+
+    @Test
+    fun keyOnlyEditAndSystemBackInSameUiTurnBlocksNavigationAndShowsDiscardDialog() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val app = context.applicationContext as Application
+        val settingsFlow = MutableSharedFlow<ApiSettings>(replay = 1)
+        var saveCount = 0
+        val store = object : SettingsStore {
+            override val settingsFlow: Flow<ApiSettings> = settingsFlow
+            override suspend fun saveSettings(
+                baseUrl: String,
+                apiKey: String,
+                transcriptionMode: TranscriptionMode,
+                transcriptionModel: String,
+                protocolModel: String,
+                transcriptionPrompt: String,
+                protocolPrompt: String
+            ) {
+                saveCount++
+            }
+        }
+        val viewModel = SettingsViewModel(app = app, repository = store, apiClient = OpenAiApiClient())
+        var navigatedBackCount = 0
+        var backDispatcher: OnBackPressedDispatcher? = null
+
+        compose.setContent {
+            backDispatcher = LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            MaterialTheme {
+                SettingsScreen(
+                    viewModel = viewModel,
+                    onNavigateBack = { navigatedBackCount++ }
+                )
+            }
+        }
+
+        // Load baseline settings so the screen composes cleanly with no unsaved edits.
+        settingsFlow.tryEmit(
+            ApiSettings(
+                baseUrl = "https://api.example.com/v1/",
+                apiKey = "sk-saved-baseline",
+                transcriptionMode = TranscriptionMode.AUTO,
+                transcriptionModel = "gpt-4o-mini-transcribe",
+                protocolModel = "gpt-4o-mini",
+                transcriptionPrompt = "Transcribe",
+                protocolPrompt = "Summarize"
+            )
+        )
+        compose.waitForIdle()
+
+        val hiddenMatcher = SemanticsMatcher.expectValue(SemanticsProperties.IsPasswordObfuscated, true)
+        compose.onNodeWithText(context.getString(R.string.label_api_key)).assert(hiddenMatcher)
+
+        // Edit the synthetic API key and dispatch system Back in the same UI-thread turn,
+        // before Compose recomposes or becomes idle.
+        compose.runOnUiThread {
+            viewModel.apiKeyState.setTextAndPlaceCursorAtEnd("sk-same-turn-synthetic")
+            checkNotNull(backDispatcher).onBackPressed()
+        }
+
+        assertEquals(0, navigatedBackCount)
+        assertEquals(0, saveCount)
+        compose.onNodeWithText(context.getString(R.string.confirm_discard_settings_title)).assertIsDisplayed()
+        compose.onNodeWithText(context.getString(R.string.label_api_key)).assert(hiddenMatcher)
+
+        // An open discard dialog handles Back first without leaving the screen.
+        pressBack()
+        compose.waitForIdle()
+        assertTrue(
+            compose.onAllNodesWithText(context.getString(R.string.confirm_discard_settings_title))
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
+        assertEquals(0, navigatedBackCount)
+
+        // Reverting the key in-place restores clean system Back navigation in the same UI turn.
+        compose.runOnUiThread {
+            viewModel.apiKeyState.setTextAndPlaceCursorAtEnd("sk-saved-baseline")
+            checkNotNull(backDispatcher).onBackPressed()
+        }
+        compose.waitForIdle()
+        assertEquals(1, navigatedBackCount)
+        assertEquals(0, saveCount)
     }
 
     @Test
