@@ -99,6 +99,157 @@ class PdfGlyphCoverageTest {
     }
 
     @Test
+    fun midParagraphContinuationPreservesEachParagraphDirectionAcrossPageBreak() {
+        val arabicWord = "مرحبا"
+        val englishWord = "Hello"
+        val englishMarker = "LTR_MARKER"
+        val arabicMarker = "مرحبا بالعالم"
+
+        val contentWidth = PdfExporter.PAGE_WIDTH - (PdfExporter.PAGE_MARGIN * 2)
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textSize = 18f
+            color = Color.BLACK
+        }
+
+        // Reference horizontal placement when each marker is rendered as its own paragraph.
+        val standaloneEnglishBounds = renderTitleBoundsOnPage1(englishMarker)
+        val standaloneArabicBounds = renderTitleBoundsOnPage1(arabicMarker)
+        assertTrue(
+            "Expected standalone English marker in left half, got $standaloneEnglishBounds",
+            standaloneEnglishBounds.minX < PdfExporter.PAGE_WIDTH / 2 &&
+                standaloneEnglishBounds.maxX < PdfExporter.PAGE_WIDTH / 2
+        )
+        assertTrue(
+            "Expected standalone Arabic marker in right half, got $standaloneArabicBounds",
+            standaloneArabicBounds.minX > PdfExporter.PAGE_WIDTH / 2 &&
+                standaloneArabicBounds.maxX > PdfExporter.PAGE_WIDTH / 2
+        )
+
+        // 1. Arabic paragraph continuing mid-paragraph onto page 2 (with a weak/numeric tail that
+        //    only stays right-aligned if the continued paragraph keeps RTL), followed by an
+        //    English paragraph after a hard newline.
+        val longArabicParagraph = buildMultiPageSingleParagraph(
+            baseWord = arabicWord,
+            trailingToken = "2026",
+            paint = titlePaint,
+            contentWidth = contentWidth
+        )
+        val arabicTitleWithEnglish = "$longArabicParagraph\n$englishMarker"
+        val arabicBlankFollowingPages = renderPages("$longArabicParagraph\n", "S", "")
+        val arabicThenEnglishPages = renderPages(arabicTitleWithEnglish, "S", "")
+        try {
+            assertTrue("Expected Arabic paragraph to spill onto page 2", arabicBlankFollowingPages.size >= 2)
+            assertTrue("Expected Arabic+English title to span >= 2 pages", arabicThenEnglishPages.size >= 2)
+
+            // Verify the continued Arabic paragraph's final line ("2026") stayed RTL (right-aligned)
+            // by checking the page-2 ink of the trailing token line (strictly above subtitle/divider).
+            val arabicWithoutTail = longArabicParagraph.removeSuffix(" 2026")
+            val arabicWithoutTailPages = renderPages(arabicWithoutTail, "S", "")
+            val arabicOnlyPages = renderPages(longArabicParagraph, "S", "")
+            try {
+                assertEquals(arabicOnlyPages.size, arabicWithoutTailPages.size)
+                val continuedMaxY = page2TitleBottomY(longArabicParagraph, titlePaint, contentWidth)
+                val continuedTailBounds = diffHorizontalBounds(
+                    arabicWithoutTailPages[1],
+                    arabicOnlyPages[1],
+                    maxY = continuedMaxY
+                )
+                assertTrue(
+                    "Expected continued Arabic paragraph tail on page 2 to stay right-aligned, got $continuedTailBounds",
+                    continuedTailBounds.minX > PdfExporter.PAGE_WIDTH / 2
+                )
+            } finally {
+                arabicWithoutTailPages.forEach(Bitmap::recycle)
+                arabicOnlyPages.forEach(Bitmap::recycle)
+            }
+
+            // Verify the following English paragraph resolved independently to LTR (left-aligned).
+            val englishMaxY = page2TitleBottomY(arabicTitleWithEnglish, titlePaint, contentWidth)
+            val followingEnglishBounds = diffHorizontalBounds(
+                arabicBlankFollowingPages[1],
+                arabicThenEnglishPages[1],
+                maxY = englishMaxY
+            )
+            assertEquals(
+                "Following English paragraph should keep LTR start x (standalone=$standaloneEnglishBounds, actual=$followingEnglishBounds)",
+                standaloneEnglishBounds.minX.toDouble(),
+                followingEnglishBounds.minX.toDouble(),
+                4.0
+            )
+            assertEquals(
+                "Following English paragraph should keep LTR end x (standalone=$standaloneEnglishBounds, actual=$followingEnglishBounds)",
+                standaloneEnglishBounds.maxX.toDouble(),
+                followingEnglishBounds.maxX.toDouble(),
+                4.0
+            )
+        } finally {
+            arabicBlankFollowingPages.forEach(Bitmap::recycle)
+            arabicThenEnglishPages.forEach(Bitmap::recycle)
+        }
+
+        // 2. English paragraph continuing mid-paragraph onto page 2 (with an Arabic tail token that
+        //    only stays left-aligned if the continued paragraph keeps LTR), followed by an
+        //    Arabic paragraph after a hard newline.
+        val longEnglishParagraph = buildMultiPageSingleParagraph(
+            baseWord = englishWord,
+            trailingToken = "مرحبا",
+            paint = titlePaint,
+            contentWidth = contentWidth
+        )
+        val englishTitleWithArabic = "$longEnglishParagraph\n$arabicMarker"
+        val englishBlankFollowingPages = renderPages("$longEnglishParagraph\n", "S", "")
+        val englishThenArabicPages = renderPages(englishTitleWithArabic, "S", "")
+        try {
+            assertTrue("Expected English paragraph to spill onto page 2", englishBlankFollowingPages.size >= 2)
+            assertTrue("Expected English+Arabic title to span >= 2 pages", englishThenArabicPages.size >= 2)
+
+            val englishWithoutTail = longEnglishParagraph.removeSuffix(" مرحبا")
+            val englishWithoutTailPages = renderPages(englishWithoutTail, "S", "")
+            val englishOnlyPages = renderPages(longEnglishParagraph, "S", "")
+            try {
+                assertEquals(englishOnlyPages.size, englishWithoutTailPages.size)
+                val continuedMaxY = page2TitleBottomY(longEnglishParagraph, titlePaint, contentWidth)
+                val continuedTailBounds = diffHorizontalBounds(
+                    englishWithoutTailPages[1],
+                    englishOnlyPages[1],
+                    maxY = continuedMaxY
+                )
+                assertTrue(
+                    "Expected continued English paragraph tail on page 2 to stay left-aligned, got $continuedTailBounds",
+                    continuedTailBounds.maxX < PdfExporter.PAGE_WIDTH / 2
+                )
+            } finally {
+                englishWithoutTailPages.forEach(Bitmap::recycle)
+                englishOnlyPages.forEach(Bitmap::recycle)
+            }
+
+            // Verify the following Arabic paragraph resolved independently to RTL (right-aligned).
+            val arabicMaxY = page2TitleBottomY(englishTitleWithArabic, titlePaint, contentWidth)
+            val followingArabicBounds = diffHorizontalBounds(
+                englishBlankFollowingPages[1],
+                englishThenArabicPages[1],
+                maxY = arabicMaxY
+            )
+            assertEquals(
+                "Following Arabic paragraph should keep RTL start x (standalone=$standaloneArabicBounds, actual=$followingArabicBounds)",
+                standaloneArabicBounds.minX.toDouble(),
+                followingArabicBounds.minX.toDouble(),
+                4.0
+            )
+            assertEquals(
+                "Following Arabic paragraph should keep RTL end x (standalone=$standaloneArabicBounds, actual=$followingArabicBounds)",
+                standaloneArabicBounds.maxX.toDouble(),
+                followingArabicBounds.maxX.toDouble(),
+                4.0
+            )
+        } finally {
+            englishBlankFollowingPages.forEach(Bitmap::recycle)
+            englishThenArabicPages.forEach(Bitmap::recycle)
+        }
+    }
+
+    @Test
     @Config(sdk = [26])
     @GraphicsMode(GraphicsMode.Mode.LEGACY)
     fun preApi28PathRendersWithoutUnsupportedApiCalls() {
@@ -254,6 +405,114 @@ class PdfGlyphCoverageTest {
         } finally {
             bitmap.recycle()
         }
+    }
+
+    private data class HorizontalBounds(val minX: Int, val maxX: Int)
+
+    private fun buildMultiPageSingleParagraph(
+        baseWord: String,
+        trailingToken: String,
+        paint: TextPaint,
+        contentWidth: Int
+    ): String {
+        val pageTopY = PdfExporter.PAGE_MARGIN.toFloat()
+        val pageBottomY = (PdfExporter.PAGE_HEIGHT - PdfExporter.PAGE_MARGIN).toFloat()
+        // Pick a repetition count that spills onto page 2 with a single short continued line
+        // containing `trailingToken` on page 2 (so page 2 has ample room for a following paragraph).
+        var words = 100
+        while (words <= 600) {
+            val baseCandidate = List(words) { baseWord }.joinToString(" ")
+            val fullCandidate = "$baseCandidate $trailingToken"
+            val baseLayout = PdfExporter.buildStaticLayout(baseCandidate, paint, contentWidth)
+            val fullLayout = PdfExporter.buildStaticLayout(fullCandidate, paint, contentWidth)
+            val (baseSlices, _) = PdfExporter.paginateLines(
+                PdfExporter.measureLineMetrics(baseLayout),
+                pageTopY,
+                pageTopY,
+                pageBottomY
+            )
+            val (fullSlices, _) = PdfExporter.paginateLines(
+                PdfExporter.measureLineMetrics(fullLayout),
+                pageTopY,
+                pageTopY,
+                pageBottomY
+            )
+            if (baseSlices.size == 2 &&
+                fullSlices.size == 2 &&
+                fullLayout.lineCount == baseLayout.lineCount + 1 &&
+                fullSlices[1].endLine - fullSlices[1].startLine in 1..4
+            ) {
+                return fullCandidate
+            }
+            words++
+        }
+        error("Could not construct a 2-page single paragraph for '$baseWord'")
+    }
+
+    private fun page2TitleBottomY(title: String, paint: TextPaint, contentWidth: Int): Int {
+        val pageTopY = PdfExporter.PAGE_MARGIN.toFloat()
+        val pageBottomY = (PdfExporter.PAGE_HEIGHT - PdfExporter.PAGE_MARGIN).toFloat()
+        val layout = PdfExporter.buildStaticLayout(title, paint, contentWidth)
+        val (slices, _) = PdfExporter.paginateLines(
+            PdfExporter.measureLineMetrics(layout),
+            pageTopY,
+            pageTopY,
+            pageBottomY
+        )
+        assertTrue("Expected title to span at least 2 pages", slices.size >= 2)
+        // Stay strictly above the subtitle/divider (which begins 6pt below the title).
+        return (PdfExporter.PAGE_MARGIN + slices[1].height).toInt() + 2
+    }
+
+    private fun renderPages(title: String, typeLabel: String, textContent: String): MutableList<Bitmap> {
+        val pages = mutableListOf<Bitmap>()
+        PdfExporter.renderDocumentToCanvases(
+            title = title,
+            typeLabel = typeLabel,
+            textContent = textContent,
+            startPage = { width, height, _ ->
+                val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(Color.WHITE)
+                pages += bitmap
+                Canvas(bitmap)
+            }
+        )
+        return pages
+    }
+
+    private fun renderTitleBoundsOnPage1(title: String): HorizontalBounds {
+        val emptyPages = renderPages("", "S", "")
+        val titlePages = renderPages(title, "S", "")
+        try {
+            // Measure only the title band at the top of page 1 (above the subtitle/divider).
+            return diffHorizontalBounds(emptyPages[0], titlePages[0], maxY = 80)
+        } finally {
+            emptyPages.forEach(Bitmap::recycle)
+            titlePages.forEach(Bitmap::recycle)
+        }
+    }
+
+    private fun diffHorizontalBounds(
+        base: Bitmap,
+        withAddedText: Bitmap,
+        maxY: Int = withAddedText.height
+    ): HorizontalBounds {
+        val height = minOf(maxY, base.height, withAddedText.height)
+        val width = minOf(base.width, withAddedText.width)
+        var minX = Int.MAX_VALUE
+        var maxX = Int.MIN_VALUE
+        for (y in 0 until height) {
+            for (x in 0 until width) {
+                val basePixel = base.getPixel(x, y)
+                val addedPixel = withAddedText.getPixel(x, y)
+                if (addedPixel != Color.WHITE && addedPixel != basePixel) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                }
+            }
+        }
+        assertTrue("Expected added ink pixels in diff region", minX <= maxX)
+        return HorizontalBounds(minX = minX, maxX = maxX)
     }
 
     private fun countInkPixels(bitmap: Bitmap): Int {
