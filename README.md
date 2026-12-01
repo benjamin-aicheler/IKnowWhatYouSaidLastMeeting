@@ -78,9 +78,10 @@
 ### Local Build Helper
 
 `./scripts/build-local.sh` forwards its arguments to the Gradle wrapper and, without
-arguments, runs `assembleDebug testDebugUnitTest lintDebug`. It works from any
-directory and sources an optional machine-specific profile at `.build.env` in the
-checkout root:
+arguments, runs `assembleDebug :app:compileDebugAndroidTestKotlin testDebugUnitTest lintDebug`
+(compiling instrumented Android test sources without executing them on a device or emulator).
+It works from any directory and sources an optional machine-specific profile at `.build.env`
+in the checkout root:
 
 ```bash
 export ANDROID_HOME="$HOME/.local/share/android-sdk"
@@ -92,7 +93,7 @@ optional when your shell already exports them. Alternatively, set `sdk.dir` in a
 untracked `local.properties` inside the checkout. Keep the profile out of Git.
 
 ```bash
-./scripts/build-local.sh                    # APK, unit tests, and lint
+./scripts/build-local.sh                    # APK, Android test compilation, unit tests, and lint
 ./scripts/build-local.sh assembleDebug      # APK only
 ```
 
