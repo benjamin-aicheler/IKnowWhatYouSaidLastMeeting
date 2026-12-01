@@ -261,12 +261,24 @@ object PdfExporter {
         return layout.text.subSequence(startChar, endChar)
     }
 
-    private fun sliceTextDirection(layout: StaticLayout, startLine: Int): TextDirectionHeuristic {
-        if (startLine <= 0) return TextDirectionHeuristics.FIRSTSTRONG_LTR
+    private fun startsMidParagraph(layout: StaticLayout, startLine: Int): Boolean {
+        if (startLine <= 0) return false
         val startChar = layout.getLineStart(startLine)
-        if (startChar <= 0 || layout.text[startChar - 1] == '\n') {
-            return TextDirectionHeuristics.FIRSTSTRONG_LTR
+        return startChar > 0 && layout.text[startChar - 1] != '\n'
+    }
+
+    private fun findContinuedParagraphEndLine(layout: StaticLayout, startLine: Int, endLine: Int): Int {
+        for (line in startLine..endLine) {
+            val lineStart = layout.getLineStart(line)
+            val lineEnd = layout.getLineEnd(line)
+            if (lineEnd > lineStart && layout.text[lineEnd - 1] == '\n') {
+                return line
+            }
         }
+        return endLine
+    }
+
+    private fun continuedParagraphDirection(layout: StaticLayout, startLine: Int): TextDirectionHeuristic {
         return if (layout.getParagraphDirection(startLine) == Layout.DIR_RIGHT_TO_LEFT) {
             TextDirectionHeuristics.RTL
         } else {
@@ -342,27 +354,76 @@ object PdfExporter {
                     startNextPage()
                 }
                 val isWholeLayout = slice.startLine == 0 && slice.endLine == layout.lineCount - 1
-                val drawableLayout = if (isWholeLayout) {
-                    layout
-                } else {
-                    buildStaticLayout(
-                        text = extractSliceText(layout, slice.startLine, slice.endLine),
-                        paint = layout.paint,
-                        width = layout.width,
-                        textDirection = sliceTextDirection(layout, slice.startLine)
-                    )
+                if (isWholeLayout) {
+                    val topOverhang = metrics.firstOrNull()?.topOverhang ?: 0f
+                    val bottomOverhang = metrics.lastOrNull()?.bottomOverhang ?: 0f
+                    canvas.save()
+                    canvas.translate(margin.toFloat(), currentY + topOverhang)
+                    layout.draw(canvas)
+                    canvas.restore()
+                    currentY += topOverhang + layout.height.toFloat() + bottomOverhang
+                    continue
                 }
-                val drawableMetrics = if (isWholeLayout) metrics else measureLineMetrics(drawableLayout)
-                val topOverhang = drawableMetrics.firstOrNull()?.topOverhang ?: 0f
-                val bottomOverhang = drawableMetrics.lastOrNull()?.bottomOverhang ?: 0f
+
                 // Render the exact page slice without clipping to nominal line bounds so fallback
                 // glyphs and stacked combining marks keep their overhang while adjacent-page lines
                 // are excluded from the slice layout altogether.
-                canvas.save()
-                canvas.translate(margin.toFloat(), currentY + topOverhang)
-                drawableLayout.draw(canvas)
-                canvas.restore()
-                currentY += topOverhang + drawableLayout.height.toFloat() + bottomOverhang
+                val midParagraph = startsMidParagraph(layout, slice.startLine)
+                val continuedEndLine = if (midParagraph) {
+                    findContinuedParagraphEndLine(layout, slice.startLine, slice.endLine)
+                } else {
+                    slice.endLine
+                }
+
+                if (midParagraph && continuedEndLine < slice.endLine) {
+                    // Preserve the continued paragraph's direction without forcing it onto
+                    // subsequent hard-newline paragraphs on the same page.
+                    val continuedLayout = buildStaticLayout(
+                        text = extractSliceText(layout, slice.startLine, continuedEndLine),
+                        paint = layout.paint,
+                        width = layout.width,
+                        textDirection = continuedParagraphDirection(layout, slice.startLine)
+                    )
+                    val remainderLayout = buildStaticLayout(
+                        text = extractSliceText(layout, continuedEndLine + 1, slice.endLine),
+                        paint = layout.paint,
+                        width = layout.width,
+                        textDirection = TextDirectionHeuristics.FIRSTSTRONG_LTR
+                    )
+                    val topOverhang = measureLineMetrics(continuedLayout).firstOrNull()?.topOverhang ?: 0f
+                    val bottomOverhang = measureLineMetrics(remainderLayout).lastOrNull()?.bottomOverhang ?: 0f
+                    val remainderOffsetY = maxOf(
+                        continuedLayout.height.toFloat(),
+                        (layout.getLineTop(continuedEndLine + 1) - layout.getLineTop(slice.startLine)).toFloat()
+                    )
+                    canvas.save()
+                    canvas.translate(margin.toFloat(), currentY + topOverhang)
+                    continuedLayout.draw(canvas)
+                    canvas.translate(0f, remainderOffsetY)
+                    remainderLayout.draw(canvas)
+                    canvas.restore()
+                    currentY += topOverhang + remainderOffsetY + remainderLayout.height.toFloat() + bottomOverhang
+                } else {
+                    val direction = if (midParagraph) {
+                        continuedParagraphDirection(layout, slice.startLine)
+                    } else {
+                        TextDirectionHeuristics.FIRSTSTRONG_LTR
+                    }
+                    val drawableLayout = buildStaticLayout(
+                        text = extractSliceText(layout, slice.startLine, slice.endLine),
+                        paint = layout.paint,
+                        width = layout.width,
+                        textDirection = direction
+                    )
+                    val drawableMetrics = measureLineMetrics(drawableLayout)
+                    val topOverhang = drawableMetrics.firstOrNull()?.topOverhang ?: 0f
+                    val bottomOverhang = drawableMetrics.lastOrNull()?.bottomOverhang ?: 0f
+                    canvas.save()
+                    canvas.translate(margin.toFloat(), currentY + topOverhang)
+                    drawableLayout.draw(canvas)
+                    canvas.restore()
+                    currentY += topOverhang + drawableLayout.height.toFloat() + bottomOverhang
+                }
             }
         }
 
