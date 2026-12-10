@@ -57,6 +57,7 @@
     <string name="label_transcript">Transcript</string>
     <string name="label_protocol">Protocol</string>
     <string name="label_audio">Audio Recording</string>
+    <string name="no_audio_recording">No audio recording available.</string>
     <string name="no_transcript">No transcript created yet.</string>
     <string name="no_protocol">No protocol created yet.</string>
     <string name="default_meeting_title">Meeting %1$s</string>
@@ -86,16 +87,23 @@
 
     <!-- Deletions -->
     <string name="action_delete_meeting">Delete Meeting</string>
+    <string name="action_delete_recording">Delete Recording</string>
     <string name="action_delete_transcript">Delete Transcript</string>
     <string name="action_delete_protocol">Delete Protocol</string>
     <string name="confirm_delete_title">Confirm Delete</string>
     <string name="confirm_delete_meeting">Are you sure you want to delete this meeting? The audio recording, transcript, and protocol will be permanently removed from device storage.</string>
+    <string name="confirm_delete_recording">Are you sure you want to delete the audio recording? The meeting and any existing transcript or protocol will be kept, but playback and transcription will no longer be available.</string>
+    <string name="confirm_delete_recording_last_item">Are you sure you want to delete the audio recording? Because no transcript or protocol exists, this will also permanently delete the meeting.</string>
     <string name="confirm_delete_transcript">Are you sure you want to delete the transcript?</string>
+    <string name="confirm_delete_transcript_last_item">Are you sure you want to delete the transcript? Because no audio recording or protocol exists, this will also permanently delete the meeting.</string>
     <string name="confirm_delete_protocol">Are you sure you want to delete the protocol?</string>
+    <string name="confirm_delete_protocol_last_item">Are you sure you want to delete the protocol? Because no audio recording or transcript exists, this will also permanently delete the meeting.</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_delete">Delete</string>
     <string name="msg_meeting_deleted">Meeting deleted.</string>
     <string name="msg_delete_failed">Could not delete the audio file. The meeting was not removed.</string>
+    <string name="msg_recording_deleted">Audio recording deleted.</string>
+    <string name="msg_delete_recording_failed">Could not delete the audio file.</string>
     <string name="msg_transcript_deleted">Transcript deleted.</string>
     <string name="msg_protocol_deleted">Protocol deleted.</string>
 
@@ -106,6 +114,7 @@
     <string name="msg_missing_api_key">Please configure your API Key in Settings first.</string>
     <string name="msg_ai_error_invalid_api_key">The configured API key contains invalid characters. Please check your API key in Settings.</string>
     <string name="msg_transcribe_first">Please transcribe the meeting first before generating a protocol.</string>
+    <string name="msg_transcript_required_no_audio">A transcript is required to generate a protocol.</string>
     <string name="msg_audio_too_large">Recording exceeds the 25 MB upload limit and could not be sent.</string>
     <string name="msg_audio_too_large_split_failed">Recording exceeds 25 MB and could not be split into smaller audio segments.</string>
     <string name="msg_provider_config_changed">Provider settings changed after this task was queued. Please start it again.</string>

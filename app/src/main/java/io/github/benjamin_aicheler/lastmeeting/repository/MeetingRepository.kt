@@ -7,6 +7,7 @@ import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.data.api.AudioFileTooLargeException
 import io.github.benjamin_aicheler.lastmeeting.data.api.IncompleteCompletionException
 import io.github.benjamin_aicheler.lastmeeting.data.api.OpenAiApiClient
+import io.github.benjamin_aicheler.lastmeeting.data.db.ArtifactDeleteResult
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDao
 import io.github.benjamin_aicheler.lastmeeting.data.db.MeetingEntity
 import io.github.benjamin_aicheler.lastmeeting.data.preferences.ApiSettings
@@ -259,10 +260,18 @@ class MeetingRepository(
             var changes = 0
 
             meetingDao.getUnfinishedMeetings().forEach { meeting ->
-                if (recordingRegistry.isLiveOrTouched(meeting.audioFilePath, session)) {
+                val audioPath = meeting.audioFilePath
+                if (audioPath.isNullOrBlank()) {
+                    if (!meeting.hasTranscript && !meeting.hasProtocol) {
+                        meetingDao.deleteMeeting(meeting.id)
+                        changes++
+                    }
                     return@forEach
                 }
-                val audioFile = File(meeting.audioFilePath)
+                if (recordingRegistry.isLiveOrTouched(audioPath, session)) {
+                    return@forEach
+                }
+                val audioFile = File(audioPath)
                 if (audioFile.exists() && audioFile.length() > 0L) {
                     meetingDao.finishMeeting(
                         meeting.id,
@@ -273,7 +282,7 @@ class MeetingRepository(
                     meetingDao.deleteMeeting(meeting.id)
                 }
                 _pendingFinalizations.update { current ->
-                    current.filterNot { it.audioFilePath == meeting.audioFilePath }
+                    current.filterNot { it.audioFilePath == audioPath }
                 }
                 changes++
             }
@@ -348,7 +357,13 @@ class MeetingRepository(
                 ProviderConfigurationChangedException(context.getString(R.string.msg_provider_config_changed))
             )
 
-        val audioFile = File(meeting.audioFilePath)
+        val audioPath = meeting.audioFilePath
+        if (audioPath.isNullOrBlank()) {
+            return Result.failure(
+                AiTaskException(AiTaskErrorCode.AUDIO_NOT_FOUND, context.getString(R.string.msg_audio_not_found))
+            )
+        }
+        val audioFile = File(audioPath)
         if (!audioFile.exists()) {
             return Result.failure(
                 AiTaskException(AiTaskErrorCode.AUDIO_NOT_FOUND, context.getString(R.string.msg_audio_not_found))
@@ -471,8 +486,13 @@ class MeetingRepository(
 
         val transcript = meeting.transcript?.trim()
         if (transcript.isNullOrEmpty()) {
+            val (errorCode, messageRes) = if (meeting.hasAudio) {
+                AiTaskErrorCode.TRANSCRIPT_REQUIRED to R.string.msg_transcribe_first
+            } else {
+                AiTaskErrorCode.TRANSCRIPT_REQUIRED_NO_AUDIO to R.string.msg_transcript_required_no_audio
+            }
             return Result.failure(
-                AiTaskException(AiTaskErrorCode.TRANSCRIPT_REQUIRED, context.getString(R.string.msg_transcribe_first))
+                AiTaskException(errorCode, context.getString(messageRes))
             )
         }
 
@@ -551,15 +571,65 @@ class MeetingRepository(
                 .take(MAX_PERSISTED_ERROR_CHARS)
     }
 
-    suspend fun deleteTranscript(id: Long): Long? = withContext(NonCancellable) {
-        meetingDao.deleteTranscript(id)?.also { generation ->
-            onTranscriptDeleted(id, generation)
+    suspend fun deleteRecording(id: Long): Result<ArtifactDeleteResult> {
+        val meeting = meetingDao.getMeetingByIdDirect(id)
+            ?: return Result.failure(Exception("Meeting not found."))
+
+        val audioPath = meeting.audioFilePath
+        if (audioPath.isNullOrBlank() && (meeting.hasTranscript || meeting.hasProtocol)) {
+            return Result.success(
+                ArtifactDeleteResult(
+                    cancelledGeneration = meeting.transcriptGeneration,
+                    meetingRemoved = false
+                )
+            )
+        }
+
+        if (!audioPath.isNullOrBlank()) {
+            val audioFile = File(audioPath)
+            val audioGone = !audioFile.exists() ||
+                runCatching { deleteAudioFile(audioFile) }.getOrDefault(false) ||
+                !audioFile.exists()
+            if (!audioGone) {
+                // Without the DB reference the recording would be orphaned on disk and re-adopted
+                // on startup, so report failure and keep the recording attached to the meeting.
+                return Result.failure(Exception(context.getString(R.string.msg_delete_recording_failed)))
+            }
+        }
+
+        val outcome = withContext(NonCancellable) {
+            val result = meetingDao.deleteRecording(id)
+                ?: ArtifactDeleteResult(
+                    cancelledGeneration = meeting.transcriptGeneration,
+                    meetingRemoved = true
+                )
+            if (result.meetingRemoved) {
+                onMeetingDeleted(id)
+            } else {
+                onTranscriptDeleted(id, result.cancelledGeneration)
+            }
+            result
+        }
+        return Result.success(outcome)
+    }
+
+    suspend fun deleteTranscript(id: Long): ArtifactDeleteResult? = withContext(NonCancellable) {
+        meetingDao.deleteTranscript(id)?.also { result ->
+            if (result.meetingRemoved) {
+                onMeetingDeleted(id)
+            } else {
+                onTranscriptDeleted(id, result.cancelledGeneration)
+            }
         }
     }
 
-    suspend fun deleteProtocol(id: Long): Long? = withContext(NonCancellable) {
-        meetingDao.deleteProtocol(id)?.also { generation ->
-            onProtocolDeleted(id, generation)
+    suspend fun deleteProtocol(id: Long): ArtifactDeleteResult? = withContext(NonCancellable) {
+        meetingDao.deleteProtocol(id)?.also { result ->
+            if (result.meetingRemoved) {
+                onMeetingDeleted(id)
+            } else {
+                onProtocolDeleted(id, result.cancelledGeneration)
+            }
         }
     }
 
@@ -567,13 +637,17 @@ class MeetingRepository(
         val meeting = meetingDao.getMeetingByIdDirect(id)
             ?: return Result.failure(Exception("Meeting not found."))
 
-        val audioFile = File(meeting.audioFilePath)
-        val audioGone = !audioFile.exists() ||
-            runCatching { deleteAudioFile(audioFile) }.getOrDefault(false)
-        if (!audioGone) {
-            // Without the row the recording would be orphaned on disk and unreachable in the
-            // UI, so the delete is reported as failed and the meeting stays.
-            return Result.failure(Exception(context.getString(R.string.msg_delete_failed)))
+        val audioPath = meeting.audioFilePath
+        if (!audioPath.isNullOrBlank()) {
+            val audioFile = File(audioPath)
+            val audioGone = !audioFile.exists() ||
+                runCatching { deleteAudioFile(audioFile) }.getOrDefault(false) ||
+                !audioFile.exists()
+            if (!audioGone) {
+                // Without the row the recording would be orphaned on disk and unreachable in the
+                // UI, so the delete is reported as failed and the meeting stays.
+                return Result.failure(Exception(context.getString(R.string.msg_delete_failed)))
+            }
         }
 
         withContext(NonCancellable) {

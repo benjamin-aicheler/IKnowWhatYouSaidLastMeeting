@@ -89,6 +89,7 @@ fun MeetingDetailsScreen(
     val pendingDeleteExit by viewModel.pendingDeleteExit.collectAsState()
 
     var showDeleteMeetingDialog by rememberSaveable(viewModel.meetingId) { mutableStateOf(false) }
+    var showDeleteRecordingDialog by rememberSaveable(viewModel.meetingId) { mutableStateOf(false) }
     var showDeleteTranscriptDialog by rememberSaveable(viewModel.meetingId) { mutableStateOf(false) }
     var showDeleteProtocolDialog by rememberSaveable(viewModel.meetingId) { mutableStateOf(false) }
 
@@ -289,54 +290,77 @@ fun MeetingDetailsScreen(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
-                        Text(
-                            text = stringResource(R.string.label_audio),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Button(
-                                onClick = { viewModel.toggleAudioPlayback() },
-                                enabled = !isPreparingAudio
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlayingAudio) AppIcons.Pause else AppIcons.PlayArrow,
-                                    contentDescription = null
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isPlayingAudio) stringResource(R.string.action_pause) else stringResource(R.string.action_play))
-                            }
-                            OutlinedButton(onClick = { exportToDownloads { viewModel.downloadAudio() } }) {
-                                Icon(imageVector = AppIcons.Download, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.action_download_audio))
-                            }
-                            OutlinedButton(onClick = { viewModel.shareAudio() }) {
-                                Icon(imageVector = AppIcons.Share, contentDescription = null)
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(stringResource(R.string.action_share_audio))
-                            }
-                        }
-                        if (audioDurationMs > 0) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            AudioSeekBar(
-                                meetingId = currentMeeting.id,
-                                audioPositionMs = audioPositionMs,
-                                audioDurationMs = audioDurationMs,
-                                onSeekCommitted = viewModel::seekAudioTo
-                            )
-                        }
-                        if (currentMeeting.isDamaged) {
-                            Spacer(modifier = Modifier.height(8.dp))
                             Text(
-                                text = stringResource(R.string.warning_recording_damaged_details),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error
+                                text = stringResource(R.string.label_audio),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (currentMeeting.hasAudio) {
+                                IconButton(onClick = { showDeleteRecordingDialog = true }) {
+                                    Icon(
+                                        imageVector = AppIcons.Delete,
+                                        contentDescription = stringResource(R.string.action_delete_recording),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(8.dp))
+                        if (currentMeeting.hasAudio) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Button(
+                                    onClick = { viewModel.toggleAudioPlayback() },
+                                    enabled = !isPreparingAudio
+                                ) {
+                                    Icon(
+                                        imageVector = if (isPlayingAudio) AppIcons.Pause else AppIcons.PlayArrow,
+                                        contentDescription = null
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isPlayingAudio) stringResource(R.string.action_pause) else stringResource(R.string.action_play))
+                                }
+                                OutlinedButton(onClick = { exportToDownloads { viewModel.downloadAudio() } }) {
+                                    Icon(imageVector = AppIcons.Download, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_download_audio))
+                                }
+                                OutlinedButton(onClick = { viewModel.shareAudio() }) {
+                                    Icon(imageVector = AppIcons.Share, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(stringResource(R.string.action_share_audio))
+                                }
+                            }
+                            if (audioDurationMs > 0) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                AudioSeekBar(
+                                    meetingId = currentMeeting.id,
+                                    audioPositionMs = audioPositionMs,
+                                    audioDurationMs = audioDurationMs,
+                                    onSeekCommitted = viewModel::seekAudioTo
+                                )
+                            }
+                            if (currentMeeting.isDamaged) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = stringResource(R.string.warning_recording_damaged_details),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = stringResource(R.string.no_audio_recording),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -349,7 +373,7 @@ fun MeetingDetailsScreen(
                 ) {
                     Button(
                         onClick = { viewModel.transcribe() },
-                        enabled = !isTranscribing && !isProtocolizing,
+                        enabled = currentMeeting.hasAudio && !isTranscribing && !isProtocolizing,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isTranscribing) {
@@ -365,7 +389,7 @@ fun MeetingDetailsScreen(
 
                     Button(
                         onClick = { viewModel.protocolize() },
-                        enabled = !isTranscribing && !isProtocolizing,
+                        enabled = (currentMeeting.hasAudio || currentMeeting.hasTranscript) && !isTranscribing && !isProtocolizing,
                         modifier = Modifier.weight(1f)
                     ) {
                         if (isProtocolizing) {
@@ -452,9 +476,34 @@ fun MeetingDetailsScreen(
         )
     }
 
-    if (showDeleteTranscriptDialog) {
+    if (showDeleteRecordingDialog) {
+        val isLastItem = meeting?.let { !it.hasTranscript && !it.hasProtocol } == true
         DeleteConfirmationDialog(
-            message = stringResource(R.string.confirm_delete_transcript),
+            message = stringResource(
+                if (isLastItem) {
+                    R.string.confirm_delete_recording_last_item
+                } else {
+                    R.string.confirm_delete_recording
+                }
+            ),
+            onConfirm = {
+                showDeleteRecordingDialog = false
+                viewModel.deleteRecording()
+            },
+            onDismiss = { showDeleteRecordingDialog = false }
+        )
+    }
+
+    if (showDeleteTranscriptDialog) {
+        val isLastItem = meeting?.let { !it.hasAudio && !it.hasProtocol } == true
+        DeleteConfirmationDialog(
+            message = stringResource(
+                if (isLastItem) {
+                    R.string.confirm_delete_transcript_last_item
+                } else {
+                    R.string.confirm_delete_transcript
+                }
+            ),
             onConfirm = {
                 showDeleteTranscriptDialog = false
                 viewModel.deleteTranscript()
@@ -464,8 +513,15 @@ fun MeetingDetailsScreen(
     }
 
     if (showDeleteProtocolDialog) {
+        val isLastItem = meeting?.let { !it.hasAudio && !it.hasTranscript } == true
         DeleteConfirmationDialog(
-            message = stringResource(R.string.confirm_delete_protocol),
+            message = stringResource(
+                if (isLastItem) {
+                    R.string.confirm_delete_protocol_last_item
+                } else {
+                    R.string.confirm_delete_protocol
+                }
+            ),
             onConfirm = {
                 showDeleteProtocolDialog = false
                 viewModel.deleteProtocol()
@@ -492,6 +548,7 @@ private fun ResultCard(
     onDeleteClick: () -> Unit
 ) {
     var showShareMenu by remember { mutableStateOf(false) }
+    val visibleContent = content?.takeIf { it.isNotBlank() }
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -508,15 +565,15 @@ private fun ResultCard(
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
-                if (content != null) {
+                if (visibleContent != null) {
                     Row {
-                        IconButton(onClick = { onCopy(content) }) {
+                        IconButton(onClick = { onCopy(visibleContent) }) {
                             Icon(
                                 imageVector = AppIcons.ContentCopy,
                                 contentDescription = copyContentDescription
                             )
                         }
-                        IconButton(onClick = { onDownloadPdf(content) }) {
+                        IconButton(onClick = { onDownloadPdf(visibleContent) }) {
                             Icon(
                                 imageVector = AppIcons.Download,
                                 contentDescription = downloadContentDescription
@@ -537,14 +594,14 @@ private fun ResultCard(
                                     text = { Text(stringResource(R.string.action_share_as_text)) },
                                     onClick = {
                                         showShareMenu = false
-                                        onShareText(content)
+                                        onShareText(visibleContent)
                                     }
                                 )
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.action_share_as_pdf)) },
                                     onClick = {
                                         showShareMenu = false
-                                        onSharePdf(content)
+                                        onSharePdf(visibleContent)
                                     }
                                 )
                             }
@@ -560,10 +617,10 @@ private fun ResultCard(
                 }
             }
             Spacer(modifier = Modifier.height(8.dp))
-            if (content != null) {
+            if (visibleContent != null) {
                 SelectionContainer {
                     Text(
-                        text = content,
+                        text = visibleContent,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )

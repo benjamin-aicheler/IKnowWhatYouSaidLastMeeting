@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [MeetingEntity::class],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class MeetingDatabase : RoomDatabase() {
@@ -37,6 +37,48 @@ abstract class MeetingDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                // SQLite does not support ALTER COLUMN DROP NOT NULL, so rebuild the table to make
+                // audioFilePath nullable while preserving every existing column and row.
+                db.execSQL(
+                    """
+                    CREATE TABLE meetings_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        title TEXT NOT NULL,
+                        startTime INTEGER NOT NULL,
+                        endTime INTEGER NOT NULL,
+                        audioFilePath TEXT,
+                        transcript TEXT,
+                        protocol TEXT,
+                        createdAt INTEGER NOT NULL,
+                        transcriptGeneration INTEGER NOT NULL DEFAULT 0,
+                        protocolGeneration INTEGER NOT NULL DEFAULT 0,
+                        isDamaged INTEGER NOT NULL DEFAULT 0,
+                        transcriptError TEXT,
+                        protocolError TEXT
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO meetings_new (
+                        id, title, startTime, endTime, audioFilePath, transcript, protocol,
+                        createdAt, transcriptGeneration, protocolGeneration, isDamaged,
+                        transcriptError, protocolError
+                    )
+                    SELECT
+                        id, title, startTime, endTime, audioFilePath, transcript, protocol,
+                        createdAt, transcriptGeneration, protocolGeneration, isDamaged,
+                        transcriptError, protocolError
+                    FROM meetings
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE meetings")
+                db.execSQL("ALTER TABLE meetings_new RENAME TO meetings")
+            }
+        }
+
         @Volatile
         private var INSTANCE: MeetingDatabase? = null
 
@@ -46,7 +88,7 @@ abstract class MeetingDatabase : RoomDatabase() {
                     context.applicationContext,
                     MeetingDatabase::class.java,
                     "last_meeting_db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
                 INSTANCE = instance
                 instance
             }
