@@ -15,7 +15,7 @@
 |---|---|---|
 | Language | Kotlin (JVM target `17`; Gradle daemon JDK `21`) | `2.4.21` |
 | Framework | Android SDK (`minSdk 26`, `targetSdk 36`, `compileSdk 37.2`), Jetpack Compose (`BOM`), Material 3, Navigation Compose | `BOM 2026.11.01`, `Nav 2.10.2` |
-| Database / storage | Room SQLite (schema `v4`, KSP `2.3.14`), Jetpack DataStore Preferences, app-private `.m4a` files | `Room 2.8.5`, `DataStore 1.3.0` |
+| Database / storage | Room SQLite (schema `v5`, KSP `2.3.14`), Jetpack DataStore Preferences, app-private `.m4a` files | `Room 2.8.5`, `DataStore 1.3.0` |
 | Networking & JSON | OkHttp + `kotlinx-serialization-json` | `5.5.1`, `1.13.0` |
 | Background work | Android `ForegroundService` (`microphone`) + AndroidX `WorkManager` (`dataSync`) | `WorkManager 2.12.0` |
 | Package / build manager | Gradle Wrapper + Android Gradle Plugin (`gradle/libs.versions.toml`) + Dependabot | `Gradle 9.9.2`, `AGP 9.5.3` |
@@ -66,7 +66,7 @@
 ```text
 /
 ├── app/
-│   ├── schemas/                         # Exported Room JSON schemas (1.json–4.json); committed & tested
+│   ├── schemas/                         # Exported Room JSON schemas (1.json–5.json); committed & tested
 │   └── src/
 │       ├── main/
 │       │   ├── AndroidManifest.xml      # Permissions, backup exclusions, services, FileProvider
@@ -125,8 +125,8 @@ For architecture details see [ARCHITECTURE.md](./ARCHITECTURE.md).
 - Commit secrets, API keys, `.build.env`, `local.properties`, or personal recordings/transcripts.
 - Push directly to `main` or weaken/delete assertions to make a failing test pass.
 - Modify `CLAUDE.md` (write project rules and conventions to `AGENTS.md` instead).
-- Edit historical Room schema files (`app/schemas/.../1.json`–`4.json`) retroactively or edit generated files under `build/`.
-- Delete a `MeetingEntity` row in `deleteMeeting()` when deleting its `.m4a` file failed (would leave an unreachable orphan file on disk).
+- Edit historical Room schema files (`app/schemas/.../1.json`–`5.json`) retroactively or edit generated files under `build/`.
+- Clear `audioFilePath` in `deleteRecording()` or delete a `MeetingEntity` row in `deleteMeeting()` when deleting its `.m4a` file failed (would leave an unreachable orphan file on disk).
 - Introduce telemetry, analytics, crash-reporting SDKs, or automatic background network uploads.
 
 ## Security & Data Protection
