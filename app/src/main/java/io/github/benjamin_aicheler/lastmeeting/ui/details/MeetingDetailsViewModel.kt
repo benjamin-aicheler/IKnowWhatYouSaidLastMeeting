@@ -124,6 +124,11 @@ class MeetingDetailsViewModel(
 
     private var requestingTranscription = false
     private var deletingMeeting = false
+    private var deletingRecording = false
+    private var deletingTranscript = false
+    private var deletingProtocol = false
+    private val deletingArtifact: Boolean
+        get() = deletingRecording || deletingTranscript || deletingProtocol
 
     init {
         observeWorkCompletion(
@@ -191,8 +196,16 @@ class MeetingDetailsViewModel(
     }
 
     fun toggleAudioPlayback() {
+        if (deletingMeeting || deletingRecording) return
         val currentMeeting = meeting.value ?: return
-        val audioFile = File(currentMeeting.audioFilePath)
+        val audioPath = currentMeeting.audioFilePath
+        if (audioPath.isNullOrBlank()) {
+            viewModelScope.launch {
+                _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_audio_not_found)))
+            }
+            return
+        }
+        val audioFile = File(audioPath)
         if (!audioFile.exists()) {
             viewModelScope.launch {
                 _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_audio_not_found)))
@@ -227,18 +240,22 @@ class MeetingDetailsViewModel(
     }
 
     private fun requestTranscription(replaceExisting: Boolean) {
-        if (deletingMeeting || requestingTranscription || isTranscribing.value || isProtocolizing.value) return
+        if (deletingMeeting || deletingArtifact || requestingTranscription || isTranscribing.value || isProtocolizing.value) return
         requestingTranscription = true
         viewModelScope.launch {
             try {
                 // Re-read storage: the screen may still display an older, empty transcript.
                 val current = repository.getMeetingById(meetingId).first() ?: return@launch
+                if (!current.hasAudio) {
+                    _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_audio_not_found)))
+                    return@launch
+                }
                 if (current.transcript != null && !replaceExisting) {
                     savedStateHandle["confirm_transcript_replacement"] = true
                     return@launch
                 }
                 val configRevision = app.settingsRepository.settingsFlow.first().providerConfigRevision
-                if (deletingMeeting) return@launch
+                if (deletingMeeting || deletingArtifact) return@launch
                 AiProcessingWorker.enqueue(
                     app,
                     meetingId,
@@ -253,15 +270,20 @@ class MeetingDetailsViewModel(
     }
 
     fun protocolize() {
-        if (deletingMeeting) return
+        if (deletingMeeting || deletingArtifact) return
         viewModelScope.launch {
             val current = repository.getMeetingById(meetingId).first() ?: return@launch
             if (current.transcript.isNullOrBlank()) {
-                _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_transcribe_first)))
+                val messageRes = if (current.hasAudio) {
+                    R.string.msg_transcribe_first
+                } else {
+                    R.string.msg_transcript_required_no_audio
+                }
+                _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(messageRes)))
                 return@launch
             }
             val configRevision = app.settingsRepository.settingsFlow.first().providerConfigRevision
-            if (deletingMeeting) return@launch
+            if (deletingMeeting || deletingArtifact) return@launch
             AiProcessingWorker.enqueue(
                 app,
                 meetingId,
@@ -273,8 +295,16 @@ class MeetingDetailsViewModel(
     }
 
     fun downloadAudio() {
+        if (deletingMeeting || deletingRecording) return
         val currentMeeting = meeting.value ?: return
-        val audioFile = File(currentMeeting.audioFilePath)
+        val audioPath = currentMeeting.audioFilePath
+        if (audioPath.isNullOrBlank()) {
+            viewModelScope.launch {
+                _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_audio_not_found)))
+            }
+            return
+        }
+        val audioFile = File(audioPath)
         viewModelScope.launch {
             val result = repository.exportAudio(currentMeeting.title, audioFile)
             result.onSuccess { path ->
@@ -310,9 +340,10 @@ class MeetingDetailsViewModel(
     }
 
     fun shareAudio() {
+        if (deletingMeeting || deletingRecording) return
         val currentMeeting = meeting.value ?: return
-        val file = File(currentMeeting.audioFilePath)
-        if (file.exists()) {
+        val file = currentMeeting.audioFilePath?.takeIf { it.isNotBlank() }?.let(::File)
+        if (file != null && file.exists()) {
             ShareUtil.shareFile(app, file, "audio/mp4", currentMeeting.title)
         } else {
             viewModelScope.launch {
@@ -342,28 +373,106 @@ class MeetingDetailsViewModel(
         }
     }
 
+    fun deleteRecording() {
+        if (deletingMeeting || deletingArtifact) return
+        deletingRecording = true
+        dismissTranscriptionConfirmation()
+        stopAudioPlayer()
+        val deletion = app.applicationScope.async {
+            repository.deleteRecording(meetingId)
+        }
+        viewModelScope.launch {
+            var meetingRemoved = false
+            try {
+                val result = deletion.await()
+                result.onSuccess { outcome ->
+                    if (outcome.meetingRemoved) {
+                        meetingRemoved = true
+                        deletingMeeting = true
+                        _pendingDeleteExit.value = true
+                        _eventFlow.emit(DetailsUiEvent.MeetingDeleted)
+                    } else {
+                        _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_recording_deleted)))
+                    }
+                }.onFailure {
+                    _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_delete_recording_failed)))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (!meetingRemoved) {
+                    deletingRecording = false
+                }
+            }
+        }
+    }
+
     fun deleteTranscript() {
+        if (deletingMeeting || deletingArtifact) return
+        deletingTranscript = true
         val deletion = app.applicationScope.async {
             repository.deleteTranscript(meetingId)
         }
         viewModelScope.launch {
-            deletion.await()
-            _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_transcript_deleted)))
+            var meetingRemoved = false
+            try {
+                val result = deletion.await()
+                when {
+                    result == null -> Unit
+                    result.meetingRemoved -> {
+                        meetingRemoved = true
+                        deletingMeeting = true
+                        _pendingDeleteExit.value = true
+                        _eventFlow.emit(DetailsUiEvent.MeetingDeleted)
+                    }
+                    else -> {
+                        _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_transcript_deleted)))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (!meetingRemoved) {
+                    deletingTranscript = false
+                }
+            }
         }
     }
 
     fun deleteProtocol() {
+        if (deletingMeeting || deletingArtifact) return
+        deletingProtocol = true
         val deletion = app.applicationScope.async {
             repository.deleteProtocol(meetingId)
         }
         viewModelScope.launch {
-            deletion.await()
-            _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_protocol_deleted)))
+            var meetingRemoved = false
+            try {
+                val result = deletion.await()
+                when {
+                    result == null -> Unit
+                    result.meetingRemoved -> {
+                        meetingRemoved = true
+                        deletingMeeting = true
+                        _pendingDeleteExit.value = true
+                        _eventFlow.emit(DetailsUiEvent.MeetingDeleted)
+                    }
+                    else -> {
+                        _eventFlow.emit(DetailsUiEvent.ShowToast(app.getString(R.string.msg_protocol_deleted)))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (!meetingRemoved) {
+                    deletingProtocol = false
+                }
+            }
         }
     }
 
     fun deleteMeeting() {
-        if (deletingMeeting) return
+        if (deletingMeeting || deletingArtifact) return
         deletingMeeting = true
         stopAudioPlayer()
         // Run the confirmed delete-and-cancel operation on the application scope so leaving

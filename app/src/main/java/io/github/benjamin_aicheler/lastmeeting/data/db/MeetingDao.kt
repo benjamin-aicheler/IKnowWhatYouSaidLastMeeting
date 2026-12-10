@@ -12,6 +12,11 @@ data class TranscriptUpdateResult(
     val supersededProtocolGeneration: Long? = null
 )
 
+data class ArtifactDeleteResult(
+    val cancelledGeneration: Long,
+    val meetingRemoved: Boolean
+)
+
 @Dao
 interface MeetingDao {
 
@@ -22,7 +27,7 @@ interface MeetingDao {
     @Query("SELECT * FROM meetings WHERE endTime = 0")
     suspend fun getUnfinishedMeetings(): List<MeetingEntity>
 
-    @Query("SELECT audioFilePath FROM meetings")
+    @Query("SELECT audioFilePath FROM meetings WHERE audioFilePath IS NOT NULL")
     suspend fun getAllAudioPaths(): List<String>
 
     @Query("SELECT * FROM meetings WHERE id = :id")
@@ -77,6 +82,18 @@ interface MeetingDao {
     @Query("UPDATE meetings SET protocolError = :error WHERE id = :id AND protocolGeneration = :generation")
     suspend fun updateProtocolError(id: Long, error: String?, generation: Long): Int
 
+    @Query(
+        """
+        UPDATE meetings SET
+            audioFilePath = NULL,
+            isDamaged = 0,
+            transcriptError = NULL,
+            transcriptGeneration = transcriptGeneration + 1
+        WHERE id = :id
+        """
+    )
+    suspend fun clearRecording(id: Long)
+
     @Query("UPDATE meetings SET transcript = NULL, transcriptError = NULL, transcriptGeneration = transcriptGeneration + 1 WHERE id = :id")
     suspend fun clearTranscript(id: Long)
 
@@ -84,17 +101,57 @@ interface MeetingDao {
     suspend fun clearProtocol(id: Long)
 
     @Transaction
-    suspend fun deleteTranscript(id: Long): Long? {
-        val generation = getMeetingByIdDirect(id)?.transcriptGeneration ?: return null
-        clearTranscript(id)
-        return generation
+    suspend fun deleteRecording(id: Long): ArtifactDeleteResult? {
+        val current = getMeetingByIdDirect(id) ?: return null
+        return if (!current.hasTranscript && !current.hasProtocol) {
+            deleteMeeting(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.transcriptGeneration,
+                meetingRemoved = true
+            )
+        } else {
+            clearRecording(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.transcriptGeneration,
+                meetingRemoved = false
+            )
+        }
     }
 
     @Transaction
-    suspend fun deleteProtocol(id: Long): Long? {
-        val generation = getMeetingByIdDirect(id)?.protocolGeneration ?: return null
-        clearProtocol(id)
-        return generation
+    suspend fun deleteTranscript(id: Long): ArtifactDeleteResult? {
+        val current = getMeetingByIdDirect(id) ?: return null
+        return if (!current.hasAudio && !current.hasProtocol) {
+            deleteMeeting(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.transcriptGeneration,
+                meetingRemoved = true
+            )
+        } else {
+            clearTranscript(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.transcriptGeneration,
+                meetingRemoved = false
+            )
+        }
+    }
+
+    @Transaction
+    suspend fun deleteProtocol(id: Long): ArtifactDeleteResult? {
+        val current = getMeetingByIdDirect(id) ?: return null
+        return if (!current.hasAudio && !current.hasTranscript) {
+            deleteMeeting(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.protocolGeneration,
+                meetingRemoved = true
+            )
+        } else {
+            clearProtocol(id)
+            ArtifactDeleteResult(
+                cancelledGeneration = current.protocolGeneration,
+                meetingRemoved = false
+            )
+        }
     }
 
     @Query("UPDATE meetings SET endTime = :endTime, isDamaged = :isDamaged WHERE id = :id")

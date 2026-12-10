@@ -26,6 +26,7 @@ enum class AiTaskErrorCode(val code: String) {
     AUDIO_TOO_LARGE("audio_too_large"),
     AUDIO_SPLIT_FAILED("audio_split_failed"),
     TRANSCRIPT_REQUIRED("transcript_required"),
+    TRANSCRIPT_REQUIRED_NO_AUDIO("transcript_required_no_audio"),
     PROVIDER_CONFIG_CHANGED("provider_config_changed"),
     AUTH_FAILED("auth_failed"),
     RATE_LIMITED("rate_limited"),
@@ -47,6 +48,7 @@ enum class AiTaskErrorCode(val code: String) {
             AUDIO_TOO_LARGE -> R.string.msg_audio_too_large
             AUDIO_SPLIT_FAILED -> R.string.msg_audio_too_large_split_failed
             TRANSCRIPT_REQUIRED -> R.string.msg_transcribe_first
+            TRANSCRIPT_REQUIRED_NO_AUDIO -> R.string.msg_transcript_required_no_audio
             PROVIDER_CONFIG_CHANGED -> R.string.msg_provider_config_changed
             AUTH_FAILED -> R.string.msg_ai_error_auth
             RATE_LIMITED -> R.string.msg_ai_error_rate_limited

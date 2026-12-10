@@ -298,6 +298,30 @@ class MeetingRecordingLifecycleTest {
         assertEquals(1, repository.allMeetings.first().size)
     }
 
+    @Test
+    fun reconciliationPreservesFinishedMeetingsWithoutAudioAndStillAdoptsOrphans() = runBlocking {
+        val textOnlyId = dao.insertMeeting(
+            io.github.benjamin_aicheler.lastmeeting.data.db.MeetingEntity(
+                title = "Transcript only",
+                startTime = 1_000L,
+                endTime = 2_000L,
+                audioFilePath = null,
+                transcript = "Saved transcript",
+                protocol = null
+            )
+        )
+        val orphan = recording("orphan_after_audio_delete.m4a").apply { setLastModified(7_000_000L) }
+
+        assertEquals(1, repository.reconcileRecordings())
+        assertEquals(0, repository.reconcileRecordings())
+
+        val kept = dao.getMeetingByIdDirect(textOnlyId)!!
+        assertNull(kept.audioFilePath)
+        assertEquals("Saved transcript", kept.transcript)
+        assertEquals(listOf(orphan.absolutePath), dao.getAllAudioPaths())
+        assertEquals(2, repository.allMeetings.first().size)
+    }
+
     private fun recording(name: String): File =
         File(recordingsDir, name).apply { writeText("audio") }
 }

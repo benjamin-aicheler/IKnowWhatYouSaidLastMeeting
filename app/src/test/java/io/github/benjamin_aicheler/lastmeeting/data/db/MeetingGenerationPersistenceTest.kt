@@ -33,7 +33,7 @@ class MeetingGenerationPersistenceTest {
         val id = open(context, name).useDatabase { database ->
             val dao = database.meetingDao()
             val id = dao.insertMeeting(original)
-            assertEquals(0L, dao.deleteTranscript(id))
+            assertEquals(ArtifactDeleteResult(0L, meetingRemoved = false), dao.deleteTranscript(id))
             id
         }
 
@@ -45,7 +45,7 @@ class MeetingGenerationPersistenceTest {
             assertEquals(1, dao.updateProtocol(id, "Current protocol", 0L))
             assertEquals(1, dao.updateTranscript(id, "New transcript", 1L))
             // Successfully storing changed source text has already advanced the protocol version.
-            assertEquals(1L, dao.deleteProtocol(id))
+            assertEquals(ArtifactDeleteResult(1L, meetingRemoved = false), dao.deleteProtocol(id))
             assertEquals(0, dao.updateProtocol(id, "Stale protocol", 1L))
             assertNull(dao.getMeetingByIdDirect(id)!!.protocol)
             assertEquals(1, dao.updateProtocol(id, "New protocol", 2L))
@@ -80,10 +80,10 @@ class MeetingGenerationPersistenceTest {
             MeetingDatabase.getDatabase(context).useDatabase { database ->
                 val dao = database.meetingDao()
                 assertEquals(original, dao.getMeetingByIdDirect(original.id))
-                assertEquals(4, database.openHelper.readableDatabase.version)
+                assertEquals(5, database.openHelper.readableDatabase.version)
                 assertFalse(dao.getMeetingByIdDirect(original.id)!!.isDamaged)
-                assertEquals(0L, dao.deleteTranscript(original.id))
-                assertEquals(0L, dao.deleteProtocol(original.id))
+                assertEquals(ArtifactDeleteResult(0L, meetingRemoved = false), dao.deleteTranscript(original.id))
+                assertEquals(ArtifactDeleteResult(0L, meetingRemoved = false), dao.deleteProtocol(original.id))
                 assertEquals(0, dao.updateTranscript(original.id, "Old transcript", 0L))
                 assertEquals(0, dao.updateProtocol(original.id, "Old protocol", 0L))
                 assertEquals(1, dao.updateTranscript(original.id, "New transcript", 1L))
@@ -173,7 +173,7 @@ class MeetingGenerationPersistenceTest {
 
         open(context, name).useDatabase { database ->
             val dao = database.meetingDao()
-            assertEquals(4, database.openHelper.readableDatabase.version)
+            assertEquals(5, database.openHelper.readableDatabase.version)
             val migrated = dao.getMeetingByIdDirect(original.id)!!
             assertEquals(original, migrated)
             assertFalse(migrated.isDamaged)
@@ -211,7 +211,7 @@ class MeetingGenerationPersistenceTest {
 
         open(context, name).useDatabase { database ->
             val dao = database.meetingDao()
-            assertEquals(4, database.openHelper.readableDatabase.version)
+            assertEquals(5, database.openHelper.readableDatabase.version)
             val migrated = dao.getMeetingByIdDirect(original.id)!!
             assertEquals(original, migrated)
             assertNull(migrated.transcriptError)
@@ -234,22 +234,83 @@ class MeetingGenerationPersistenceTest {
     }
 
     @Test
+    fun migration4To5MakesAudioFilePathNullableAndSupportsDeletingRecording() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        val name = "migration-4-5.db"
+        val original = meeting().copy(
+            id = 11L,
+            isDamaged = true,
+            transcriptError = "Old transcript error",
+            protocolError = "Old protocol error"
+        )
+        context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { database ->
+            database.execSQL(
+                """
+                CREATE TABLE meetings (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    title TEXT NOT NULL, startTime INTEGER NOT NULL, endTime INTEGER NOT NULL,
+                    audioFilePath TEXT NOT NULL, transcript TEXT, protocol TEXT, createdAt INTEGER NOT NULL,
+                    transcriptGeneration INTEGER NOT NULL DEFAULT 0,
+                    protocolGeneration INTEGER NOT NULL DEFAULT 0,
+                    isDamaged INTEGER NOT NULL DEFAULT 0,
+                    transcriptError TEXT, protocolError TEXT
+                )
+                """.trimIndent()
+            )
+            database.execSQL(
+                "INSERT INTO meetings VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                arrayOf<Any?>(
+                    original.id, original.title, original.startTime, original.endTime,
+                    original.audioFilePath, original.transcript, original.protocol, original.createdAt,
+                    0L, 0L, 1, original.transcriptError, original.protocolError
+                )
+            )
+            database.version = 4
+        }
+
+        open(context, name).useDatabase { database ->
+            val dao = database.meetingDao()
+            assertEquals(5, database.openHelper.readableDatabase.version)
+            assertEquals(original, dao.getMeetingByIdDirect(original.id))
+
+            // Deleting the recording keeps the meeting because transcript and protocol exist.
+            assertEquals(ArtifactDeleteResult(0L, meetingRemoved = false), dao.deleteRecording(original.id))
+            val withoutAudio = dao.getMeetingByIdDirect(original.id)!!
+            assertNull(withoutAudio.audioFilePath)
+            assertFalse(withoutAudio.isDamaged)
+            assertNull(withoutAudio.transcriptError)
+            assertEquals(1L, withoutAudio.transcriptGeneration)
+            assertEquals("Saved transcript", withoutAudio.transcript)
+            assertEquals("Saved protocol", withoutAudio.protocol)
+            assertTrue(dao.getAllAudioPaths().isEmpty())
+
+            // Deleting transcript keeps the meeting while protocol remains; deleting protocol removes it.
+            assertEquals(ArtifactDeleteResult(1L, meetingRemoved = false), dao.deleteTranscript(original.id))
+            assertNull(dao.getMeetingByIdDirect(original.id)!!.transcript)
+            assertEquals("Saved protocol", dao.getMeetingByIdDirect(original.id)!!.protocol)
+            assertEquals(ArtifactDeleteResult(0L, meetingRemoved = true), dao.deleteProtocol(original.id))
+            assertNull(dao.getMeetingByIdDirect(original.id))
+        }
+    }
+
+    @Test
     fun exportedSchemasExistAndVersionOneSchemaMigratesToLatest() = runBlocking {
         val schemaDir = File("schemas/io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDatabase")
             .takeIf { it.isDirectory }
             ?: File("app/schemas/io.github.benjamin_aicheler.lastmeeting.data.db.MeetingDatabase")
         assertTrue("Missing Room schema directory: ${schemaDir.absolutePath}", schemaDir.isDirectory)
 
-        val expectedColumnCounts = mapOf(1 to 8, 2 to 10, 3 to 11, 4 to 13)
+        val expectedColumnCounts = mapOf(1 to 8, 2 to 10, 3 to 11, 4 to 13, 5 to 13)
         val expectedHashes = mapOf(
             1 to "c30fb1d438ce5cf6490b34d5f80a1c7a",
             2 to "35c86cf2861ca546d22b18eb1eb7fb43",
             3 to "7a8b94d3b15e7c9f083287c07b15e8d1",
-            4 to "538204fb3d5e2b3cb145912712c6f2de"
+            4 to "538204fb3d5e2b3cb145912712c6f2de",
+            5 to "1dea3b72be37316e62061baffab34e38"
         )
 
         var versionOneCreateSql = ""
-        for (version in 1..4) {
+        for (version in 1..5) {
             val schemaFile = File(schemaDir, "$version.json")
             assertTrue("Missing exported schema $version.json", schemaFile.isFile)
             val database = Json.parseToJsonElement(schemaFile.readText())
@@ -266,7 +327,7 @@ class MeetingGenerationPersistenceTest {
         }
 
         val context = RuntimeEnvironment.getApplication()
-        val name = "schema-exported-v1-to-v4.db"
+        val name = "schema-exported-v1-to-v5.db"
         val original = meeting().copy(id = 17L)
         context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { database ->
             database.execSQL(versionOneCreateSql)
@@ -288,7 +349,7 @@ class MeetingGenerationPersistenceTest {
 
         open(context, name).useDatabase { database ->
             val dao = database.meetingDao()
-            assertEquals(4, database.openHelper.readableDatabase.version)
+            assertEquals(5, database.openHelper.readableDatabase.version)
             val migrated = dao.getMeetingByIdDirect(original.id)!!
             assertEquals(original, migrated)
             assertEquals(0L, migrated.transcriptGeneration)
@@ -301,7 +362,12 @@ class MeetingGenerationPersistenceTest {
 
     private fun open(context: Context, name: String): MeetingDatabase =
         Room.databaseBuilder(context, MeetingDatabase::class.java, name)
-            .addMigrations(MeetingDatabase.MIGRATION_1_2, MeetingDatabase.MIGRATION_2_3, MeetingDatabase.MIGRATION_3_4).build()
+            .addMigrations(
+                MeetingDatabase.MIGRATION_1_2,
+                MeetingDatabase.MIGRATION_2_3,
+                MeetingDatabase.MIGRATION_3_4,
+                MeetingDatabase.MIGRATION_4_5
+            ).build()
 
     private inline fun <T> MeetingDatabase.useDatabase(block: (MeetingDatabase) -> T): T =
         try { block(this) } finally { close() }

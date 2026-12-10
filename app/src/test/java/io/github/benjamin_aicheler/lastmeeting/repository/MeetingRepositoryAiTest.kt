@@ -41,6 +41,7 @@ import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -115,6 +116,39 @@ class MeetingRepositoryAiTest {
     }
 
     @Test
+    fun protocolizeOnProtocolOnlyMeetingFailsWithTranscriptRequiredNoAudio() = runBlocking {
+        var networkCalls = 0
+        val repository = configuredRepository(
+            Interceptor {
+                networkCalls++
+                error("Network should not be called when transcript is missing")
+            }
+        )
+        val id = dao.insertMeeting(
+            MeetingEntity(
+                title = "Protocol only",
+                startTime = 1_000L,
+                endTime = 2_000L,
+                audioFilePath = null,
+                transcript = null,
+                protocol = "Saved protocol"
+            )
+        )
+
+        val result = repository.protocolizeMeeting(id, 0L, currentRevision())
+
+        assertTrue(result.isFailure)
+        val error = result.exceptionOrNull() as AiTaskException
+        assertEquals(AiTaskErrorCode.TRANSCRIPT_REQUIRED_NO_AUDIO, error.errorCode)
+        assertEquals(
+            app.getString(R.string.msg_transcript_required_no_audio),
+            AiTaskErrorCode.persistedMessage(app, error)
+        )
+        assertEquals(0, networkCalls)
+        assertEquals("Saved protocol", dao.getMeetingByIdDirect(id)?.protocol)
+    }
+
+    @Test
     fun protocolizeUsesTranscriptTextAndConfiguredProtocolModel() = runBlocking {
         var capturedRequest: Request? = null
         val httpClient = OkHttpClient.Builder()
@@ -176,6 +210,79 @@ class MeetingRepositoryAiTest {
             "Speaker A: Welcome everyone.\nSpeaker B: Let's review the roadmap.",
             messages[1].jsonObject["content"]?.jsonPrimitive?.content
         )
+    }
+
+    @Test
+    fun protocolizeSucceedsAndTranscribeFailsWhenAudioWasDeleted() = runBlocking {
+        var calls = 0
+        val repository = configuredRepository(
+            Interceptor { chain ->
+                calls++
+                response(chain.request(), "Protocol without audio")
+            }
+        )
+        val id = dao.insertMeeting(
+            MeetingEntity(
+                title = "Transcript only",
+                startTime = 1_000L,
+                endTime = 2_000L,
+                audioFilePath = null,
+                transcript = "Saved transcript without audio",
+                protocol = null
+            )
+        )
+
+        val transcribeResult = repository.transcribeMeeting(id, 0L, currentRevision())
+        assertTrue(transcribeResult.isFailure)
+        assertEquals(app.getString(R.string.msg_audio_not_found), transcribeResult.exceptionOrNull()?.message)
+        assertEquals(0, calls)
+
+        val protocolResult = repository.protocolizeMeeting(id, 0L, currentRevision())
+        assertEquals(AiGenerationOutcome.Stored("Protocol without audio"), protocolResult.getOrThrow())
+        assertEquals("Protocol without audio", dao.getMeetingByIdDirect(id)?.protocol)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun inFlightTranscriptionIsDiscardedAfterDeletingRecording() = runBlocking {
+        val requestStarted = CompletableDeferred<Unit>()
+        val releaseResponse = CountDownLatch(1)
+        val audioFile = File.createTempFile("delete-rec-race-", ".m4a", app.filesDir).apply { writeText("Audio") }
+        val repository = configuredRepository(
+            Interceptor { chain ->
+                requestStarted.complete(Unit)
+                check(releaseResponse.await(15, TimeUnit.SECONDS)) { "Response was not released" }
+                response(chain.request(), "Stale transcript")
+            }
+        )
+        val id = dao.insertMeeting(
+            MeetingEntity(
+                title = "Race meeting",
+                startTime = 1_000L,
+                endTime = 2_000L,
+                audioFilePath = audioFile.absolutePath,
+                transcript = null,
+                protocol = "Saved protocol"
+            )
+        )
+
+        val pending = async(Dispatchers.Default) {
+            repository.transcribeMeeting(id, 0L, currentRevision())
+        }
+        try {
+            withTimeout(10_000) { requestStarted.await() }
+            val deleteResult = repository.deleteRecording(id).getOrThrow()
+            assertFalse(deleteResult.meetingRemoved)
+            assertFalse(audioFile.exists())
+        } finally {
+            releaseResponse.countDown()
+        }
+
+        assertEquals(AiGenerationOutcome.Discarded, pending.await().getOrThrow())
+        val current = dao.getMeetingByIdDirect(id)!!
+        assertNull(current.audioFilePath)
+        assertNull(current.transcript)
+        assertEquals("Saved protocol", current.protocol)
     }
 
     @Test
@@ -320,12 +427,13 @@ class MeetingRepositoryAiTest {
         val pending = async(Dispatchers.Default) { generate(repository, id, transcriptTask, 0L) }
         try {
             withTimeout(10_000) { requestStarted.await() }
-            val deletedGeneration = if (transcriptTask != deleteOtherField) {
+            val deletedResult = if (transcriptTask != deleteOtherField) {
                 repository.deleteTranscript(id)
             } else {
                 repository.deleteProtocol(id)
             }
-            assertEquals(0L, deletedGeneration)
+            assertEquals(0L, deletedResult?.cancelledGeneration)
+            assertFalse(deletedResult!!.meetingRemoved)
             if (replaceBeforeResponse) {
                 assertEquals(AiGenerationOutcome.Stored("New response"), generate(repository, id, transcriptTask, 1L).getOrThrow())
             }
@@ -1173,7 +1281,7 @@ class MeetingRepositoryAiTest {
             items.value.values.filter { it.endTime == 0L }
 
         override suspend fun getAllAudioPaths(): List<String> =
-            items.value.values.map { it.audioFilePath }
+            items.value.values.mapNotNull { it.audioFilePath }
 
         override fun getMeetingById(id: Long): Flow<MeetingEntity?> =
             items.map { it[id] }
@@ -1223,6 +1331,17 @@ class MeetingRepositoryAiTest {
             val meeting = items.value[id]?.takeIf { it.protocolGeneration == generation } ?: return 0
             items.value = items.value + (id to meeting.copy(protocolError = error))
             return 1
+        }
+
+        override suspend fun clearRecording(id: Long) {
+            items.value[id]?.let {
+                items.value = items.value + (id to it.copy(
+                    audioFilePath = null,
+                    isDamaged = false,
+                    transcriptError = null,
+                    transcriptGeneration = it.transcriptGeneration + 1
+                ))
+            }
         }
 
         override suspend fun clearTranscript(id: Long) {

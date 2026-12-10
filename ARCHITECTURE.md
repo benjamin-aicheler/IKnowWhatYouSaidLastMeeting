@@ -1,6 +1,6 @@
 # Architecture
 
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-10
 **Maintainer(s):** Benjamin Aicheler (`@benjamin-aicheler`)
 
 ## 1. Context
@@ -106,7 +106,7 @@ flowchart TB
 | **Meeting Repository & Registry** | `repository/MeetingRepository.kt`, `repository/RecordingRegistry.kt`, `repository/AiGenerationOutcome.kt` | Coordinates meeting lifecycle, startup crash reconciliation, AI transcription/protocol orchestration, generation-guarded state transitions, deletions, and exports. | `MeetingDao`, `SettingsProvider`, `OpenAiApiClient`, `AudioSegmenter`, `PdfExporter`, `AiProcessingWorker` |
 | **Audio Recording Service** | `service/RecordingService.kt`, `service/AudioRecorder.kt` | Captures `.m4a` audio in a `microphone` foreground service, manages notifications and elapsed timer, and decouples recorder teardown from detached DB persistence. | `AudioRecorder`, `MeetingRepository` (via `MeetingSessionStore`) |
 | **Background AI Worker** | `worker/AiProcessingWorker.kt`, `worker/AiRetryPolicy.kt`, `worker/AiTaskErrorCode.kt` | Executes long-running transcription and protocol jobs under `WorkManager` (`CONNECTED` network constraint, optional `dataSync` foreground promotion, retry classification, completion notifications). | `MeetingRepository`, `LastMeetingApp` |
-| **Room Persistence** | `data/db/MeetingDatabase.kt`, `data/db/MeetingDao.kt`, `data/db/MeetingEntity.kt`, `app/schemas/` | Stores meeting metadata, transcripts, protocols, error messages, and generation counters in SQLite (schema v4 with explicit migrations `1→4`). | AndroidX Room |
+| **Room Persistence** | `data/db/MeetingDatabase.kt`, `data/db/MeetingDao.kt`, `data/db/MeetingEntity.kt`, `app/schemas/` | Stores meeting metadata, nullable audio path, transcripts, protocols, error messages, and generation counters in SQLite (schema v5 with explicit migrations `1→5`). | AndroidX Room |
 | **Preferences Store** | `data/preferences/SettingsRepository.kt` | Persists API endpoint URL, API key, transcription routing mode, model names, custom prompt overrides, `providerConfigRevision`, and consent acknowledgment. | Jetpack DataStore Preferences |
 | **AI HTTP Client** | `data/api/OpenAiApiClient.kt` | Executes cancellable OkHttp calls to `/audio/transcriptions`, `/chat/completions` (streaming Base64 audio or text JSON), and `/models`, enforcing URL/key validation and the 25 MB upload guard. | OkHttp 5, `kotlinx.serialization` |
 | **Media & Export Utilities** | `util/AudioSegmenter.kt`, `util/PdfExporter.kt`, `util/DownloadsExporter.kt`, `util/ShareUtil.kt`, `util/ExportFileNames.kt`, `util/DateTimeFormatters.kt` | Splits `> 25 MB` M4A files without re-encoding, renders paginated PDFs, writes atomically to `Downloads/LastMeeting`, and launches `FileProvider` Sharesheet intents. | Android Media, Graphics/PDF, `MediaStore`, `FileProvider` |
@@ -122,21 +122,21 @@ flowchart TB
 ## 4. Data
 
 - **Main entities:**
-  - **`MeetingEntity` (Room table `meetings`, schema v4):** `id` (PK), `title`, `startTime`, `endTime` (`0` while recording is still running), `audioFilePath`, `transcript` (nullable), `protocol` (nullable), `createdAt`, `transcriptGeneration` / `protocolGeneration` (monotonic invalidation counters), `isDamaged` (flags interrupted or recovered recordings), and `transcriptError` / `protocolError` (bounded last failure messages).
+  - **`MeetingEntity` (Room table `meetings`, schema v5):** `id` (PK), `title`, `startTime`, `endTime` (`0` while recording is still running), `audioFilePath` (nullable `String?` so recordings can be deleted while retaining transcript/protocol), `transcript` (nullable), `protocol` (nullable), `createdAt`, `transcriptGeneration` / `protocolGeneration` (monotonic invalidation counters), `isDamaged` (flags interrupted or recovered recordings; cleared if the recording is deleted), and `transcriptError` / `protocolError` (bounded last failure messages).
   - **`ApiSettings` (DataStore `last_meeting_settings`):** `baseUrl`, `apiKey`, `transcriptionMode` (`AUTO`, `AUDIO_TRANSCRIPTIONS`, `CHAT_COMPLETIONS`), `transcriptionModel`, `protocolModel`, `transcriptionPrompt`, `protocolPrompt`, `providerConfigRevision` (monotonic counter incremented when provider settings change), plus `consentNoticeAcknowledged`.
 - **Storage:**
-  - **Structured data:** Room SQLite database (`last_meeting_db`) in app-private database storage; exported JSON schemas (`1.json`–`4.json`) verify migrations in tests.
+  - **Structured data:** Room SQLite database (`last_meeting_db`) in app-private database storage; exported JSON schemas (`1.json`–`5.json`) verify migrations in tests.
   - **Audio recordings:** App-private internal storage at `context.filesDir/recordings/meeting_YYYYMMDD_HHMMSS.m4a` (MPEG-4 container, AAC-LC, 32 kbps, 16 kHz mono).
   - **Configuration:** Jetpack Preferences DataStore (`last_meeting_settings.preferences_pb`) in app-private files storage.
   - **Temporary caches:** `cacheDir/audio_segments/` (ephemeral `< 25 MB` M4A segments created during oversized transcription, deleted in `finally` and swept on startup) and `cacheDir/shared_pdfs/` (unique PDF files backing `FileProvider` Sharesheet grants, retained for 24 hours and pruned on startup).
   - **Public exports:** `Downloads/LastMeeting/` written via `MediaStore` (`IS_PENDING=1` until closed on API 29+) or atomically reserved unique files (API 26–28).
 - **Data ownership:**
-  - `MeetingRepository` owns the lifecycle consistency between `MeetingDatabase` and `filesDir/recordings/`: active sessions are pinned in `RecordingRegistry`, `reconcileRecordings()` closes interrupted rows or adopts orphan `.m4a` files on startup without ever deleting user audio, and `deleteMeeting()` removes the database row only after confirming the `.m4a` file is deleted or absent.
+  - `MeetingRepository` owns the lifecycle consistency between `MeetingDatabase` and `filesDir/recordings/`: active sessions are pinned in `RecordingRegistry`, `reconcileRecordings()` closes interrupted rows or adopts orphan `.m4a` files on startup without ever deleting user audio, `deleteMeeting()` removes the database row only after confirming any `.m4a` file is deleted or absent, and `deleteRecording()` / `deleteTranscript()` / `deleteProtocol()` execute atomic Room transactions that retain the meeting while at least one of recording, transcript, or protocol remains and delete the meeting row (and cancel all AI jobs) once none remain.
   - `SettingsRepository` is the single source of truth for provider settings and consent state.
 - **Personal data (PII):**
   - **Where stored:** Meeting voice recordings (potentially sensitive/biometric personal data), titles, transcripts, and protocols are stored locally in app-private storage (`filesDir` and `last_meeting_db`), and in `Downloads/LastMeeting/` only when explicitly exported. The user's API key is stored unencrypted in app-private DataStore and kept only in `SettingsViewModel` memory (`TextFieldState`, excluded from `SavedStateHandle`) while editing.
   - **How protected:** Protected by the Android UID sandbox at rest. Cloud backup and device-to-device transfer are disabled (`android:allowBackup="false"`, `res/xml/data_extraction_rules.xml`, and `res/xml/backup_rules.xml` excluding all nine storage domains). Network transmission occurs only over user-triggered requests to the configured API endpoint (HTTPS by default; plain HTTP triggers an explicit UI warning).
-  - **Retention:** Stored locally until explicitly deleted by the user (individual transcript/protocol deletion, full meeting deletion, or app uninstall). Temporary audio chunks are deleted immediately after transcription; shared cache PDFs are pruned after 24 hours; data sent to external AI providers is governed by the user's chosen provider's retention policy.
+  - **Retention:** Stored locally until explicitly deleted by the user (individual recording, transcript, or protocol deletion—auto-removing the meeting once all three are gone—full meeting deletion, or app uninstall). Temporary audio chunks are deleted immediately after transcription; shared cache PDFs are pruned after 24 hours; data sent to external AI providers is governed by the user's chosen provider's retention policy.
 
 ## 5. Key Flows
 
@@ -308,6 +308,7 @@ sequenceDiagram
 | 0005 | **Guard AI writes and `WorkManager` jobs with `transcriptGeneration`, `protocolGeneration`, and `providerConfigRevision`** to prevent deleted, superseded, or reconfigured background jobs from corrupting meeting state | Accepted | 2026-11-10 |
 | 0006 | **Split `> 25 MB` recordings into temporary sample-aligned M4A segments (`MediaExtractor`/`MediaMuxer`)** and merge sequential transcripts | Accepted | 2026-11-16 |
 | 0007 | **Use manual application-scoped dependency injection (`LastMeetingApp`)** instead of Dagger/Hilt to keep a single-module codebase simple, fast to compile, and easy to override in tests | Accepted | 2026-09-23 |
+| 0008 | **Make `MeetingEntity.audioFilePath` nullable (Room v5) and enforce non-empty meeting invariant inside Room `@Transaction` deletes** so recordings can be deleted independently while keeping transcripts/protocols and auto-removing meetings once all three artifacts are absent | Accepted | 2026-12-10 |
 
 ## 10. Technical Debt & Risks
 
@@ -323,7 +324,7 @@ sequenceDiagram
 
 | Term | Meaning |
 |---|---|
-| **Meeting** | A recorded session represented by a `MeetingEntity` row in Room and its `.m4a` file in `filesDir/recordings/`. |
+| **Meeting** | A recorded session represented by a `MeetingEntity` row in Room and one or more retained artifacts (its `.m4a` recording in `filesDir/recordings/`, transcript, and/or protocol); removed automatically when all three artifacts are deleted. |
 | **Protocol** | A structured executive summary (topics, decisions, action items) generated by an LLM from a meeting's text transcript. |
 | **Generation (`transcriptGeneration` / `protocolGeneration`)** | Monotonic version counter on `MeetingEntity` incremented whenever an AI artifact is deleted or invalidated so older `WorkManager` runs discard their output safely. |
 | **Provider Config Revision (`providerConfigRevision`)** | Monotonic counter in `SettingsRepository` incremented whenever endpoint URL, API key, routing mode, or model changes, causing in-flight AI jobs pinned to an older revision to abort cleanly. |

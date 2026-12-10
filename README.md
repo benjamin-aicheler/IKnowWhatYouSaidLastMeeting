@@ -30,8 +30,8 @@
   - Share audio, transcript (PDF or text), or protocol (PDF or text) via the native Android Sharesheet.
 
 - 🗑️ **Permanent & Individual Deletions**:
-  - Delete transcript or protocol individually.
-  - Delete audio recording (permanently removes the entire meeting record and local audio file from disk).
+  - Delete audio recording, transcript, or protocol individually—deleting a recording keeps the meeting and its existing transcript or protocol, and deleting the last remaining item automatically removes the meeting.
+  - Delete an entire meeting and all of its remaining subitems (audio recording, transcript, and protocol) at once.
   - All deletion actions require explicit confirmation dialogs.
 
 - 🌍 **Localization**:
@@ -120,7 +120,7 @@ To use AI transcription or protocolization:
 - Always inform all participants and obtain their consent before recording a meeting; legal requirements for recording conversations vary by country and jurisdiction.
 - Android cloud backup is disabled (`android:allowBackup="false"`). Explicit Android 12+ device-transfer and cloud-backup rules, plus legacy backup rules, exclude every app storage domain, including recordings, the meeting database, and the settings DataStore containing the API key.
 - The API key is stored in app-private storage, unencrypted, and is only sent to the endpoint you configure.
-- A deletion that cannot remove the audio file keeps the meeting record, so a file is never left behind without a reference.
+- A deletion that cannot remove the audio file keeps the recording reference intact, so a file is never left behind on disk without a reference.
 
 ---
 

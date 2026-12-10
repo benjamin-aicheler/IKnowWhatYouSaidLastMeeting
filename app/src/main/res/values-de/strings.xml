@@ -57,6 +57,7 @@
     <string name="label_transcript">Transkript</string>
     <string name="label_protocol">Protokoll</string>
     <string name="label_audio">Audioaufnahme</string>
+    <string name="no_audio_recording">Keine Audioaufnahme vorhanden.</string>
     <string name="no_transcript">Noch kein Transkript vorhanden.</string>
     <string name="no_protocol">Noch kein Protokoll vorhanden.</string>
     <string name="default_meeting_title">Sitzung %1$s</string>
@@ -86,16 +87,23 @@
 
     <!-- Deletions -->
     <string name="action_delete_meeting">Sitzung löschen</string>
+    <string name="action_delete_recording">Aufnahme löschen</string>
     <string name="action_delete_transcript">Transkript löschen</string>
     <string name="action_delete_protocol">Protokoll löschen</string>
     <string name="confirm_delete_title">Löschen bestätigen</string>
     <string name="confirm_delete_meeting">Möchten Sie diese Sitzung wirklich löschen? Die Audioaufnahme, das Transkript und das Protokoll werden dauerhaft vom Gerät gelöscht.</string>
+    <string name="confirm_delete_recording">Möchten Sie die Audioaufnahme wirklich löschen? Die Sitzung sowie ein vorhandenes Transkript oder Protokoll bleiben erhalten, aber Wiedergabe und Transkription sind danach nicht mehr möglich.</string>
+    <string name="confirm_delete_recording_last_item">Möchten Sie die Audioaufnahme wirklich löschen? Da weder Transkript noch Protokoll vorhanden sind, wird dadurch auch die gesamte Sitzung dauerhaft gelöscht.</string>
     <string name="confirm_delete_transcript">Möchten Sie das Transkript wirklich löschen?</string>
+    <string name="confirm_delete_transcript_last_item">Möchten Sie das Transkript wirklich löschen? Da weder Audioaufnahme noch Protokoll vorhanden sind, wird dadurch auch die gesamte Sitzung dauerhaft gelöscht.</string>
     <string name="confirm_delete_protocol">Möchten Sie das Protokoll wirklich löschen?</string>
+    <string name="confirm_delete_protocol_last_item">Möchten Sie das Protokoll wirklich löschen? Da weder Audioaufnahme noch Transkript vorhanden sind, wird dadurch auch die gesamte Sitzung dauerhaft gelöscht.</string>
     <string name="action_cancel">Abbrechen</string>
     <string name="action_delete">Löschen</string>
     <string name="msg_meeting_deleted">Sitzung gelöscht.</string>
     <string name="msg_delete_failed">Die Audiodatei konnte nicht gelöscht werden. Die Sitzung wurde nicht entfernt.</string>
+    <string name="msg_recording_deleted">Audioaufnahme gelöscht.</string>
+    <string name="msg_delete_recording_failed">Die Audiodatei konnte nicht gelöscht werden.</string>
     <string name="msg_transcript_deleted">Transkript gelöscht.</string>
     <string name="msg_protocol_deleted">Protokoll gelöscht.</string>
 
@@ -106,6 +114,7 @@
     <string name="msg_missing_api_key">Bitte konfigurieren Sie zuerst Ihren API-Schlüssel in den Einstellungen.</string>
     <string name="msg_ai_error_invalid_api_key">Der konfigurierte API-Schlüssel enthält ungültige Zeichen. Bitte prüfen Sie Ihren API-Schlüssel in den Einstellungen.</string>
     <string name="msg_transcribe_first">Bitte transkribieren Sie die Sitzung zuerst, bevor Sie ein Protokoll erstellen.</string>
+    <string name="msg_transcript_required_no_audio">Zum Erstellen eines Protokolls ist ein Transkript erforderlich.</string>
     <string name="msg_audio_too_large">Die Aufnahme überschreitet das Upload-Limit von 25 MB und konnte nicht gesendet werden.</string>
     <string name="msg_audio_too_large_split_failed">Die Aufnahme ist größer als 25 MB und konnte nicht in kleinere Audiosegmente aufgeteilt werden.</string>
     <string name="msg_provider_config_changed">Die Anbieter-Einstellungen wurden geändert, nachdem diese Aufgabe eingereiht wurde. Bitte starten Sie sie erneut.</string>

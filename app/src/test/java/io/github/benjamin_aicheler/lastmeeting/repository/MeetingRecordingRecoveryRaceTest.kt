@@ -346,7 +346,7 @@ class MeetingRecordingRecoveryRaceTest {
 
         override suspend fun getAllAudioPaths(): List<String> {
             val snapshot = synchronized(lock) {
-                items.value.values.map { it.audioFilePath }
+                items.value.values.mapNotNull { it.audioFilePath }
             }
             onAfterGetAllAudioPathsSnapshot?.invoke()
             return snapshot
@@ -410,6 +410,19 @@ class MeetingRecordingRecoveryRaceTest {
                 items.value = items.value + (id to meeting.copy(protocolError = error))
                 1
             }
+
+        override suspend fun clearRecording(id: Long) {
+            synchronized(lock) {
+                items.value[id]?.let {
+                    items.value = items.value + (id to it.copy(
+                        audioFilePath = null,
+                        isDamaged = false,
+                        transcriptError = null,
+                        transcriptGeneration = it.transcriptGeneration + 1
+                    ))
+                }
+            }
+        }
 
         override suspend fun clearTranscript(id: Long) {
             synchronized(lock) {
