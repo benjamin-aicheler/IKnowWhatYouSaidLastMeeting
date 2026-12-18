@@ -135,4 +135,15 @@ merged by hand, and architecture and product decisions stayed with the human mai
 
 ## 📜 License
 
-This project is licensed under the GNU Affero General Public License v3.0 - see the [LICENSE](LICENSE) file for details.
+Copyright © 2026 Benjamin Aicheler
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU Affero General Public License as published by the Free Software Foundation, either version 3
+of the License, or (at your option) any later version (`SPDX-License-Identifier: AGPL-3.0-or-later`).
+See the [LICENSE](LICENSE) file for the full text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without
+even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+Third-party libraries bundled in the app are licensed under Apache-2.0 or BSD-3-Clause; their
+copyright notices and full license texts are available in the app under **Settings → About → Licenses**.

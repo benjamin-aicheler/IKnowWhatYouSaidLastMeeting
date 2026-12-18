@@ -39,7 +39,7 @@ flowchart LR
 - **Provider upload limit (25 MB):** OpenAI-compatible transcription endpoints enforce a 25 MB per-request limit. Audio is recorded at 32 kbps / 16 kHz mono AAC (~14.4 MB/hour), and recordings exceeding 25 MB must be split locally into sample-aligned `.m4a` segments prior to upload.
 - **Android background execution rules:** Android 12–15+ restrict background foreground-service starts and `dataSync` worker foreground promotion; `RecordingService` requires active `RECORD_AUDIO` permission, and `AiProcessingWorker` degrades gracefully to standard `CONNECTED` `WorkManager` execution when foreground promotion is denied.
 - **Legal & regulatory:** Recording conversations requires participant consent under applicable wiretapping/privacy laws (e.g., GDPR / national two-party consent laws); the app displays a mandatory one-time consent and data-upload notice on first launch. No domain-specific compliance regime (such as HIPAA or enterprise MDM) is targeted.
-- **Licensing:** Distributed under the **GNU Affero General Public License v3.0 (AGPL-3.0)**.
+- **Licensing:** Distributed under the **GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`)**; every Kotlin source carries an SPDX header. Third-party runtime dependencies are Apache-2.0 or BSD-3-Clause, and their license texts ship in the APK and are shown on the in-app Licenses screen.
 - **Zero backend budget:** Pure client-side architecture with no first-party server infrastructure; users supply and fund their own AI provider API keys.
 
 ## 3. Building Blocks / Components
@@ -48,7 +48,7 @@ flowchart LR
 flowchart TB
     subgraph UI["UI & Presentation Layer (Compose + MVVM)"]
         Nav["MainActivity & NavHost"]
-        Screens["MainScreen / MeetingDetailsScreen / SettingsScreen"]
+        Screens["MainScreen / MeetingDetailsScreen / SettingsScreen / LicensesScreen"]
         VMs["MainViewModel / MeetingDetailsViewModel / SettingsViewModel"]
         Player["AudioPlaybackController"]
     end
@@ -101,7 +101,8 @@ flowchart TB
 | Component | Location in repo | Responsibility | Depends on |
 |---|---|---|---|
 | **Application & DI Root** | `app/src/main/java/.../LastMeetingApp.kt` | Manual composition root holding `applicationScope`, `MeetingDatabase`, `SettingsRepository`, `OpenAiApiClient`, and `MeetingRepository`; runs startup cache pruning and recording reconciliation. | `data/*`, `repository/*`, `util/*` |
-| **Navigation & Compose UI** | `MainActivity.kt`, `ui/main/`, `ui/details/`, `ui/settings/`, `ui/components/`, `ui/theme/` | Renders Material 3 screens (List/Calendar main view, meeting details & player, API settings) with lifecycle-guarded Compose navigation. | ViewModels, `ShareUtil` |
+| **Navigation & Compose UI** | `MainActivity.kt`, `ui/main/`, `ui/details/`, `ui/settings/`, `ui/about/`, `ui/components/`, `ui/theme/` | Renders Material 3 screens (List/Calendar main view, meeting details & player, API settings with About section, licenses) with lifecycle-guarded Compose navigation. | ViewModels, `ShareUtil` |
+| **Legal & License Notices** | `ui/about/OpenSourceNotices.kt`, `ui/about/LicensesScreen.kt`, `ui/about/ExternalLink.kt`, `res/raw/license_*.txt` | Hand-maintained list of the app and all release-runtime third-party components with full license texts bundled as raw resources (AGPL copy verified against `LICENSE` by `OpenSourceNoticesTest`); opens the source-code URL via a user-initiated `ACTION_VIEW` intent. | Android resources |
 | **ViewModels & UI Helpers** | `ui/main/MainViewModel.kt`, `ui/details/MeetingDetailsViewModel.kt`, `ui/details/AudioPlaybackController.kt`, `ui/details/WorkRunTracker.kt`, `ui/settings/SettingsViewModel.kt` | Exposes reactive `StateFlow`/`SharedFlow` state, binds to `RecordingService`, enqueues/tracks `WorkManager` jobs, manages local audio playback, and validates draft settings. | `MeetingRepository`, `SettingsRepository`, `OpenAiApiClient`, `RecordingService`, `WorkManager` |
 | **Meeting Repository & Registry** | `repository/MeetingRepository.kt`, `repository/RecordingRegistry.kt`, `repository/AiGenerationOutcome.kt` | Coordinates meeting lifecycle, startup crash reconciliation, AI transcription/protocol orchestration, generation-guarded state transitions, deletions, and exports. | `MeetingDao`, `SettingsProvider`, `OpenAiApiClient`, `AudioSegmenter`, `PdfExporter`, `AiProcessingWorker` |
 | **Audio Recording Service** | `service/RecordingService.kt`, `service/AudioRecorder.kt` | Captures `.m4a` audio in a `microphone` foreground service, manages notifications and elapsed timer, and decouples recorder teardown from detached DB persistence. | `AudioRecorder`, `MeetingRepository` (via `MeetingSessionStore`) |
@@ -309,6 +310,7 @@ sequenceDiagram
 | 0006 | **Split `> 25 MB` recordings into temporary sample-aligned M4A segments (`MediaExtractor`/`MediaMuxer`)** and merge sequential transcripts | Accepted | 2026-11-16 |
 | 0007 | **Use manual application-scoped dependency injection (`LastMeetingApp`)** instead of Dagger/Hilt to keep a single-module codebase simple, fast to compile, and easy to override in tests | Accepted | 2026-09-23 |
 | 0008 | **Make `MeetingEntity.audioFilePath` nullable (Room v5) and enforce non-empty meeting invariant inside Room `@Transaction` deletes** so recordings can be deleted independently while keeping transcripts/protocols and auto-removing meetings once all three artifacts are absent | Accepted | 2026-12-10 |
+| 0009 | **Ship in-app legal notices and a hand-maintained third-party license list with bundled raw license texts** instead of a license-generation plugin, keeping the dependency set minimal and the screen fully offline | Accepted | 2026-12-18 |
 
 ## 10. Technical Debt & Risks
 

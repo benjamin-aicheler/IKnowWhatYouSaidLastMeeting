@@ -7,7 +7,7 @@
 | **Stakeholders** | Benjamin Aicheler (Maintainer), End Users (Meeting Organizers & Participants) |
 | **Ticket / Epic** | Baseline Product Specification (`v1.0`) |
 | **Created** | 2026-09-23 |
-| **Last updated** | 2026-12-10 |
+| **Last updated** | 2026-12-18 |
 
 ## 1. Summary
 
@@ -72,6 +72,7 @@ Users who already have access to OpenAI or compatible AI endpoints (including re
 | FR-13 | **Sharing via Android Sharesheet:** Allow sharing the audio file (`.m4a`, when present), the transcript (as plain text or PDF), and the protocol (as plain text or PDF) to external apps via the system Sharesheet. | Must |
 | FR-14 | **Individual & Full Deletions:** Decouple meeting lifetime from the audio recording: allow deleting the audio recording individually, deleting the transcript individually, deleting the protocol individually, or deleting the entire meeting (all remaining subitems + database record), each behind an explicit confirmation dialog. Deleting an audio recording keeps the meeting and its existing transcript/protocol (stopping playback, clearing `isDamaged` and `transcriptError`, and cancelling any in-flight transcription while allowing text-only protocol jobs to finish). Deleting the last remaining artifact (when none of recording, transcript, or protocol remains) warns the user in the confirmation dialog, automatically deletes the meeting record, cancels all AI jobs for the meeting, and navigates back to the main screen. | Must |
 | FR-15 | **English & German Localization:** Localize all UI strings, notifications, error messages, date/time representations, and default AI prompts in English (`en`) and German (`de`). | Must |
+| FR-16 | **Legal & License Notices:** Show an **About** section in Settings with the copyright notice, the AGPL-3.0-or-later license and no-warranty statement, and the source-code URL (with a **View source code** action that opens an external viewer on request), plus a **Licenses** screen listing the app and every bundled third-party component with its copyright holder, license name, and full original license text available offline. | Must |
 
 ## 6. Non-Functional Requirements
 
@@ -104,6 +105,7 @@ Users who already have access to OpenAI or compatible AI endpoints (including re
   - When at least one other artifact remains and the user confirms **Delete Transcript** or **Delete Protocol**, then only that artifact is cleared and any running AI job for it is cancelled and cannot repopulate it.
   - When the user confirms **Delete Meeting**, then any existing `.m4a` file is deleted from storage, all AI jobs for the meeting are cancelled, the record is removed, and the app navigates back to the main screen.
 - **AC-15 (FR-15):** Given the device locale is set to German (`de`) or English (`en`), when the user navigates all screens, notifications, and default prompts, then all user-visible text and date/time formats appear in the active language.
+- **AC-16 (FR-16):** Given the Settings screen, when the user scrolls to **About**, then the copyright, license/no-warranty notice, and source-code URL are shown; when the user taps **Licenses**, then a screen lists the app (AGPL-3.0-or-later) and all bundled third-party components, each able to show its full license text offline; when no app can open the source-code link, a message is shown instead of crashing.
 
 ## 8. User Experience / Interface
 
@@ -124,6 +126,10 @@ Users who already have access to OpenAI or compatible AI endpoints (including re
 3. **Settings Screen:**
    - **Inputs:** OpenAI-Compatible API Base URL (with live validation/HTTP warning), masked API Key (with visibility toggle), Transcription Endpoint Mode dropdown (`Automatic`, `Audio Transcriptions`, `Chat Audio`), Transcription Model Name, Protocol Model Name, Transcription System Prompt (+ **Reset to default**), and Protocol System Prompt (+ **Reset to default**).
    - **Actions:** **Test Connection** and **Save Settings**, plus an unsaved-changes confirmation dialog on back navigation.
+   - **About:** Copyright, AGPL-3.0-or-later license and no-warranty notice, source-code URL, **View source code**, and **Licenses**.
+4. **Licenses Screen:**
+   - **Top bar:** Back button.
+   - **Content:** Intro text and one card per component (the app first, then third-party libraries) with copyright holder, license name, and **Show / Hide license text** (original English wording).
 
 ### External API Contract
 
@@ -171,7 +177,7 @@ Users who already have access to OpenAI or compatible AI endpoints (including re
 - **Hardware & OS:** Android 8.0 (`API 26`) or higher device with microphone capability.
 - **External AI Service:** Users must provide their own reachable OpenAI-compatible API endpoint and valid API key to use transcription or protocol generation.
 - **Upload Limit:** External transcription endpoints enforce a 25 MB single-request payload ceiling.
-- **License:** GNU Affero General Public License v3.0 (AGPL-3.0).
+- **License:** GNU Affero General Public License v3.0 or later (`AGPL-3.0-or-later`), Copyright © 2026 Benjamin Aicheler. Bundled third-party components are Apache-2.0 or BSD-3-Clause licensed (both AGPLv3-compatible); their notices ship in-app (FR-16).
 - **Operational Model:** Strictly client-side with zero backend infrastructure and zero third-party telemetry.
 
 ## 12. Success Metrics
@@ -210,3 +216,4 @@ Users who already have access to OpenAI or compatible AI endpoints (including re
 | 2026-11-20 | Disable cloud backup/device transfer across all nine storage domains and store API key unencrypted in app-private storage | Prevents partial restores and unencrypted cloud/transfer leaks while avoiding Android Keystore fragility and untestability | Benjamin Aicheler |
 | 2026-11-30 | Confirm permanent pure client-side BYOK scope with zero telemetry, defer additional languages past near-term milestones, and leave initial release channel open | Aligns architecture and specification with privacy-first, self-service product goals and realistic near-term scope | Benjamin Aicheler |
 | 2026-12-10 | Decouple meeting entries from audio recordings (`audioFilePath: String?` in Room v5) and auto-delete a meeting when none of recording, transcript, or protocol remains | Lets users remove large or sensitive `.m4a` audio files while keeping generated transcripts and protocols, while preventing empty placeholder meetings from accumulating | Benjamin Aicheler |
+| 2026-12-18 | License as `AGPL-3.0-or-later` (SPDX headers in sources) and ship in-app legal notices plus a hand-maintained third-party license list with full texts | Removes the only/or-later ambiguity, satisfies AGPL §5(d) appropriate legal notices and Apache-2.0/BSD-3-Clause redistribution conditions without adding a license-plugin dependency | Benjamin Aicheler |
