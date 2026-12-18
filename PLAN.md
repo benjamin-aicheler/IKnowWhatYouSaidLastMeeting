@@ -1,102 +1,109 @@
-# Implementation Plan: License Notices (AGPL-3.0-or-later)
+# Implementation Plan: <!-- Feature / Task Name -->
+
+<!--
+HOW TO USE THIS FILE (instructions for the AI agent):
+- This is a SINGLE-TASK working document describing HOW a proposed SPEC.md change will be implemented.
+- Before writing: read SPEC.md (including [Planned] deltas), ARCHITECTURE.md and AGENTS.md, and explore the relevant code.
+- Overwrite/fill this file for the active task only, propose the plan, and wait for the user's review. Do NOT start coding until Status is "Approved".
+- Break work into small, independently verifiable phases/steps. Each step should leave the codebase compiling and tests passing (`./scripts/build-local.sh`).
+- Reference concrete files, classes, functions and packages. Mark assumptions clearly.
+- Transfer actionable steps into TODO.md once the plan is approved.
+- Remove placeholder HTML comments while working on the active plan.
+- ON COMPLETION (before merging the PR, or before starting the next task): finalize `[Planned]` changes in SPEC.md (and ARCHITECTURE.md if architecture/flows changed), then reset this file and TODO.md back to their clean templates from `main` (git history preserves finished plans).
+-->
 
 | Field | Value |
 |---|---|
-| **Status** | Approved (scope approved by the user in chat, 2026-12-18) |
+| **Status** | Draft <!-- Inactive/Template when Draft with placeholders or Done; Active when Approved / In Progress --> |
 | **Spec** | [SPEC.md](./SPEC.md) |
-| **Issue / Branch** | — / `ai/feature/license-notices` |
-| **Author(s)** | Benjamin Aicheler (with Claude Code) |
-| **Created** | 2026-12-18 |
-| **Last updated** | 2026-12-18 |
+| **Issue / Branch** | <!-- #number / ai/feature/... --> |
+| **Author(s)** | |
+| **Created** | <!-- YYYY-MM-DD --> |
+| **Last updated** | <!-- YYYY-MM-DD --> |
 
 ## 1. Summary of Approach
 
-Make the project's licensing explicit and visible: declare **AGPL-3.0-or-later** with a copyright notice (README + SPDX headers in Kotlin sources), and add an in-app **About** section to Settings that shows the copyright, the no-warranty / license notice (AGPL §5(d) "Appropriate Legal Notices"), and a source-code link. A new **Licenses** screen lists the app and all bundled third-party components with their full license texts (AGPL-3.0, Apache-2.0, BSD-3-Clause) shipped as raw resources, satisfying the Apache-2.0 §4(a) and BSD-3-Clause binary redistribution conditions without a new dependency.
+<!-- 3–5 sentences: the chosen technical solution in a nutshell. -->
 
 ## 2. Current State Analysis
 
+<!-- Relevant existing code, components and patterns. What can be reused? What must change? -->
+
 | Area / file | Current behaviour | Required change |
 |---|---|---|
-| `LICENSE` | Verbatim AGPL-3.0 text, no copyright holder | Keep verbatim (GitHub license detection); copyright goes to README/SPDX headers |
-| `README.md`, `SPEC.md`, `ARCHITECTURE.md`, `AGENTS.md` | "AGPL-3.0" without only/or-later | State `AGPL-3.0-or-later` + copyright |
-| `app/src/**/*.kt` | No license headers | Add 2-line SPDX header |
-| `ui/settings/SettingsScreen.kt` | No legal notices | Add About section + navigation callback to licenses |
-| `MainActivity.kt` | Routes `main`, `details/{id}`, `settings` | Add `licenses` route |
-| APK | Only some AndroidX jars carry `META-INF/**/LICENSE.txt` | Ship license texts in `res/raw/` and display them |
+| | | |
 
 ## 3. Alternatives Considered
 
 | Option | Pros | Cons | Decision |
 |---|---|---|---|
-| A: Hand-maintained notice list + raw license texts | No new dependency; tiny; fully offline | Must be updated when runtime deps change | ✅ chosen |
-| B: AboutLibraries / `oss-licenses-plugin` | Auto-generated from Gradle graph | New dependency/plugin (Ask-first); plugin pulls Play Services for UI | ❌ rejected |
-| C: Prepend copyright to `LICENSE` | Single place | Can break GitHub/licensee detection | ❌ rejected |
+| A: | | | ✅ chosen / ❌ rejected |
+| B: | | | |
 
 ## 4. Technical Design
 
 ### Components affected
 
-- `ui/about/OpenSourceNotices.kt` (new): `LicenseKind` (name + raw text resource), `OpenSourceNotice` (name, copyright, license), ordered `OPEN_SOURCE_NOTICES` list (app first), `readLicenseText()`.
-- `ui/about/LicensesScreen.kt` (new): Scaffold + list of notices with expandable full license text.
-- `ui/settings/SettingsScreen.kt`: About section (copyright, license/no-warranty notice, source URL with **View source code**, **Licenses** button) and `onNavigateToLicenses` parameter.
-- `MainActivity.kt`: `licenses` route using the existing lifecycle-guarded navigation helpers.
+-
 
 ### Data model & storage changes
 
-None (no Room, DataStore, or file-layout changes).
+<!-- Room entity/DAO changes, explicit Migration + exported app/schemas/*.json, DataStore keys, file/cache layout -->
 
 ### API / service / worker contract changes
 
-None. **View source code** fires a user-initiated `ACTION_VIEW` intent; no app network traffic.
+<!-- OpenAI HTTP payloads, RecordingService intents/binder state, WorkManager input/output keys, FileProvider paths -->
 
 ### Localization & configuration
 
-- New translatable EN/DE strings: About/Licenses titles, license notice, actions, intro, no-browser message.
-- Non-translatable strings (`translatable="false"`): copyright line, source URL, component names, copyright holders, license names. License texts stay in original English.
-- No ProGuard changes: raw resources are referenced via `R.raw.*` and survive resource shrinking.
+<!-- English (values/strings.xml) & German (values-de/strings.xml) keys, Settings defaults, ProGuard/R8 rules -->
 
 ## 5. Implementation Steps
 
-### Phase 1: In-app notices
+<!-- Small, ordered, verifiable steps. Each step: what, where, how to verify. -->
+
+### Phase 1: <!-- name -->
 
 | # | Step | Files / packages | Verification |
 |---|---|---|---|
-| 1.1 | Raw license texts + `OpenSourceNotices` model + Robolectric test (AGPL raw text == repo `LICENSE`) | `res/raw/`, `ui/about/`, `test/.../ui/about/` | `testDebugUnitTest --tests "*OpenSourceNoticesTest"` |
-| 1.2 | `LicensesScreen`, About section in Settings, `licenses` route, EN/DE strings | `ui/about/`, `ui/settings/`, `MainActivity.kt`, `values*/strings.xml` | compile + lint |
-| 1.3 | Compose UI test for About section → Licenses navigation | `androidTest/.../SettingsAndNavigationTest.kt` | `compileDebugAndroidTestKotlin` (run on device when available) |
+| 1.1 | | | <!-- e.g. ./gradlew testDebugUnitTest --tests "..." passes, lintDebug clean --> |
+| 1.2 | | | |
 
-### Phase 2: Declaration & docs
+### Phase 2: <!-- name -->
 
 | # | Step | Files / packages | Verification |
 |---|---|---|---|
-| 2.1 | SPDX headers in all Kotlin sources | `app/src/**/*.kt` | full build |
-| 2.2 | README license section, SPEC (FR-16, AC-16, decision log), ARCHITECTURE, AGENTS.md rule for keeping notices current | docs | review |
+| 2.1 | | | |
 
 ## 6. Testing Strategy
 
-- **JVM & Robolectric unit tests:** `OpenSourceNoticesTest` — bundled AGPL text equals repository `LICENSE`; every notice resolves non-blank strings and license text; Apache/BSD texts identify their license; app is listed first under AGPL.
-- **Instrumented Compose UI tests:** About section shows copyright and license notice; **Licenses** opens the licenses screen listing third-party components; Back returns to Settings.
-- **Manual:** Tap **View source code** on device with and without a browser.
-- **Mapping:** AC-16 → `OpenSourceNoticesTest`, `SettingsAndNavigationTest.aboutSectionShowsLegalNoticesAndOpensLicenses`.
+- **JVM & Robolectric unit tests (`app/src/test/`):** <!-- Repository, ViewModels, RecordingService, AiProcessingWorker (work-testing), Room migrations, OpenAiApiClient, locale-independent assertions -->
+- **Instrumented Android / Compose UI tests (`app/src/androidTest/`):** <!-- Compose UI & a11y semantics, NavHost lifecycle guards, PDF layout, MediaExtractor/MediaMuxer segmentation, MediaStore exports -->
+- **Manual / device & endpoint checks:** <!-- e.g. screen-off foreground recording, Android API 26–36 permission flows, live OpenAI-compatible endpoint test -->
+- **Test data:** <!-- synthetic audio/text only; no personal recordings, PII, or real API keys -->
+- **Mapping to acceptance criteria:** <!-- AC-* → test class/method -->
 
 ## 7. Rollout & Compatibility
 
-- **Build & R8 impact:** ~45 KB of raw text added to the APK; verify with `assembleRelease`.
-- **Migration steps:** None.
+- **Build & R8 impact:** <!-- e.g. assembleRelease R8 shrinking, app/proguard-rules.pro, AndroidManifest permissions/backup rules -->
+- **Migration steps:** <!-- e.g. Room schema migration (N -> N+1), DataStore legacy key fallback, WorkManager legacy job handling -->
+- **Upgrade / failure recovery:** <!-- e.g. startup reconciliation, backward-compatible defaults, graceful foreground fallback -->
+- **Diagnostics & user feedback:** <!-- e.g. scoped Logcat tags, system notifications, persisted error banners -->
 
 ## 8. Risks & Mitigations
 
 | Risk | Mitigation |
 |---|---|
-| Third-party list drifts when dependencies change | AGENTS.md rule: update `OPEN_SOURCE_NOTICES` whenever runtime dependencies change |
-| Bundled AGPL text drifts from `LICENSE` | Unit test compares them byte-for-byte |
+| | |
 
 ## 9. Open Questions
 
-- [x] AGPL-3.0-only vs. or-later → **or-later** (user decision, 2026-12-18)
+- [ ] 
 
 ## 10. Progress Notes
 
+<!-- Short dated log of deviations from the plan, discoveries and decisions during implementation. -->
+
 | Date | Note |
 |---|---|
-| 2026-12-18 | Plan created from license-handling review; items 1–4 approved. |
+| | |
