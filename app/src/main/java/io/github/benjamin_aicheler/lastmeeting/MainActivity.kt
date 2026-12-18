@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Benjamin Aicheler
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package io.github.benjamin_aicheler.lastmeeting
 
 import android.app.Application
@@ -20,6 +23,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import io.github.benjamin_aicheler.lastmeeting.ui.about.LicensesScreen
 import io.github.benjamin_aicheler.lastmeeting.ui.details.MeetingDetailsScreen
 import io.github.benjamin_aicheler.lastmeeting.ui.details.MeetingDetailsViewModel
 import io.github.benjamin_aicheler.lastmeeting.ui.main.MainScreen
@@ -99,6 +103,15 @@ fun LastMeetingNavApp() {
             val viewModel: SettingsViewModel = viewModel()
             SettingsScreen(
                 viewModel = viewModel,
+                onNavigateBack = { navController.navigateUpFromEntry(backStackEntry) },
+                onNavigateToLicenses = {
+                    navController.navigateFromIfCurrentAndResumed(backStackEntry, "licenses")
+                }
+            )
+        }
+
+        composable("licenses") { backStackEntry ->
+            LicensesScreen(
                 onNavigateBack = { navController.navigateUpFromEntry(backStackEntry) }
             )
         }

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Benjamin Aicheler
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package io.github.benjamin_aicheler.lastmeeting.ui.settings
 
 import android.widget.Toast
@@ -21,6 +24,7 @@ import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -47,13 +51,15 @@ import androidx.compose.ui.unit.dp
 import io.github.benjamin_aicheler.lastmeeting.R
 import io.github.benjamin_aicheler.lastmeeting.data.api.BaseUrlValidationResult
 import io.github.benjamin_aicheler.lastmeeting.data.preferences.TranscriptionMode
+import io.github.benjamin_aicheler.lastmeeting.ui.about.openExternalLink
 import io.github.benjamin_aicheler.lastmeeting.ui.theme.AppIcons
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    onNavigateToLicenses: () -> Unit
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsState()
@@ -289,6 +295,15 @@ fun SettingsScreen(
             ) {
                 Text(text = stringResource(R.string.action_save_settings))
             }
+
+            AboutSection(
+                onViewSourceCode = { url ->
+                    if (!context.openExternalLink(url)) {
+                        Toast.makeText(context, R.string.msg_no_app_to_open_link, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onShowLicenses = onNavigateToLicenses
+            )
         }
     }
 
@@ -313,6 +328,41 @@ fun SettingsScreen(
                 }
             }
         )
+    }
+}
+
+/** AGPL-3.0 §5(d) "Appropriate Legal Notices": copyright, no-warranty statement, license, and source. */
+@Composable
+private fun AboutSection(
+    onViewSourceCode: (String) -> Unit,
+    onShowLicenses: () -> Unit
+) {
+    val sourceCodeUrl = stringResource(R.string.source_code_url)
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+        Text(text = stringResource(R.string.title_about), style = MaterialTheme.typography.titleMedium)
+        Text(
+            text = stringResource(R.string.app_name) + "\n" + stringResource(R.string.about_copyright),
+            style = MaterialTheme.typography.bodyMedium
+        )
+        Text(text = stringResource(R.string.about_license_notice), style = MaterialTheme.typography.bodySmall)
+        Text(text = sourceCodeUrl, style = MaterialTheme.typography.bodySmall)
+        OutlinedButton(
+            onClick = { onViewSourceCode(sourceCodeUrl) },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = stringResource(R.string.action_view_source_code))
+        }
+        OutlinedButton(
+            onClick = onShowLicenses,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(text = stringResource(R.string.action_show_licenses))
+        }
     }
 }
 

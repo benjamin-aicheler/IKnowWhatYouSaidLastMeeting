@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Benjamin Aicheler
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package io.github.benjamin_aicheler.lastmeeting.ui
 
 import android.app.Application
@@ -93,7 +96,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = currentViewModel,
-                    onNavigateBack = {}
+                    onNavigateBack = {},
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -180,7 +184,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -256,7 +261,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }

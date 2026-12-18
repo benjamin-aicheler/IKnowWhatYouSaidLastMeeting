@@ -187,4 +187,36 @@
     <string name="confirm_discard_settings_title">Unsaved changes</string>
     <string name="confirm_discard_settings_message">You have unsaved changes. Discard them and leave settings?</string>
     <string name="action_discard">Discard</string>
+
+    <!-- About & Licenses -->
+    <string name="title_about">About</string>
+    <string name="about_license_notice">Last Meeting is free software: you can redistribute it and/or modify it under the terms of the GNU Affero General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. It is distributed WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.</string>
+    <string name="action_view_source_code">View source code</string>
+    <string name="action_show_licenses">Licenses</string>
+    <string name="title_licenses">Licenses</string>
+    <string name="licenses_intro">Last Meeting includes the following open-source components. License texts are shown in their original English wording.</string>
+    <string name="label_license">License: %1$s</string>
+    <string name="action_show_license_text">Show license text</string>
+    <string name="action_hide_license_text">Hide license text</string>
+    <string name="msg_no_app_to_open_link">No app available to open this link.</string>
+    <!-- Legal names, holders and identifiers stay in their original form in every locale. -->
+    <string name="about_copyright" translatable="false">Copyright © 2026 Benjamin Aicheler</string>
+    <string name="source_code_url" translatable="false">https://github.com/benjamin-aicheler/IKnowWhatYouSaidLastMeeting</string>
+    <string name="license_name_agpl_3_0_or_later" translatable="false">GNU Affero General Public License v3.0 or later (AGPL-3.0-or-later)</string>
+    <string name="license_name_apache_2_0" translatable="false">Apache License 2.0 (Apache-2.0)</string>
+    <string name="license_name_bsd_3_clause" translatable="false">BSD 3-Clause License (BSD-3-Clause)</string>
+    <string name="notice_name_androidx" translatable="false">AndroidX / Jetpack (Compose, Room, DataStore, WorkManager, Navigation, Lifecycle)</string>
+    <string name="notice_copyright_androidx" translatable="false">Copyright © The Android Open Source Project</string>
+    <string name="notice_name_kotlin" translatable="false">Kotlin Standard Library, kotlinx.coroutines, kotlinx.serialization</string>
+    <string name="notice_copyright_kotlin" translatable="false">Copyright © JetBrains s.r.o. and Kotlin Programming Language contributors</string>
+    <string name="notice_name_jetbrains_annotations" translatable="false">JetBrains Java Annotations</string>
+    <string name="notice_copyright_jetbrains_annotations" translatable="false">Copyright © JetBrains s.r.o.</string>
+    <string name="notice_name_okhttp" translatable="false">OkHttp, Okio</string>
+    <string name="notice_copyright_okhttp" translatable="false">Copyright © Square, Inc.</string>
+    <string name="notice_name_guava" translatable="false">Guava ListenableFuture</string>
+    <string name="notice_copyright_guava" translatable="false">Copyright © The Guava Authors</string>
+    <string name="notice_name_jspecify" translatable="false">JSpecify</string>
+    <string name="notice_copyright_jspecify" translatable="false">Copyright © The JSpecify Authors</string>
+    <string name="notice_name_protobuf" translatable="false">Protocol Buffers (bundled in AndroidX DataStore)</string>
+    <string name="notice_copyright_protobuf" translatable="false">Copyright © 2008 Google Inc.</string>
 </resources>

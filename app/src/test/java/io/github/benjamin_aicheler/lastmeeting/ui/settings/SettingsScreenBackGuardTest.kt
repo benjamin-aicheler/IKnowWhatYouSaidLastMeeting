@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Benjamin Aicheler
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 package io.github.benjamin_aicheler.lastmeeting.ui.settings
 
 import android.app.Application
@@ -71,7 +74,8 @@ class SettingsScreenBackGuardTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -147,7 +151,8 @@ class SettingsScreenBackGuardTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }

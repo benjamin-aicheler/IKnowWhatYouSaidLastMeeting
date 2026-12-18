@@ -6,7 +6,7 @@
 
 - **Purpose:** Reliable background audio recording and privacy-preserving, on-demand AI transcription and protocol generation without a vendor cloud backend.
 - **Primary users / consumers:** Individual and professional Android users supplying their own OpenAI-compatible API keys (cloud or self-hosted).
-- **Status:** Implemented `v1.0` baseline (pre-public release; licensed under AGPL-3.0).
+- **Status:** Implemented `v1.0` baseline (pre-public release; licensed under `AGPL-3.0-or-later`).
 - **Owner / team:** Benjamin Aicheler (`@benjamin-aicheler`).
 
 ## Tech Stack
@@ -95,6 +95,7 @@ For architecture details see [ARCHITECTURE.md](./ARCHITECTURE.md).
 - **Logging:** Use `android.util.Log` for lifecycle/recovery diagnostics only. Never log API keys, `Authorization` headers, audio bytes, transcripts, or protocols; strip control characters and bound error strings (`OpenAiApiClient.MAX_API_ERROR_MESSAGE_CHARS`, `MeetingRepository.MAX_PERSISTED_ERROR_CHARS`).
 - **Testing expectations:** Every bug fix or behavioral change requires unit tests (`app/src/test/`) or instrumentation tests (`app/src/androidTest/`). Room schema edits require an explicit `Migration`, exported schema JSON in `app/schemas/`, and migration tests (`MeetingGenerationPersistenceTest`).
 - **Comments & docs:** Comment non-obvious *why* invariants (concurrency, crash recovery, Android SDK version quirks), not *what* the code does. Update `SPEC.md` and `ARCHITECTURE.md` whenever requirements or runtime flows change.
+- **License headers:** Start every new Kotlin source file with `// SPDX-FileCopyrightText: 2026 Benjamin Aicheler` and `// SPDX-License-Identifier: AGPL-3.0-or-later`, followed by a blank line.
 - **Patterns to follow:** Manual DI via `LastMeetingApp` with injectable interfaces (`AudioRecorder`, `AudioSegmenter`, `SettingsStore`, `MeetingSessionStore`) for hermetic tests; lifecycle-guarded navigation (`MainActivity.kt`); generation-guarded SQL updates (`MeetingDao.kt`) paired with `providerConfigRevision` checks (`MeetingRepository.kt`).
 - **Patterns to avoid:** Never put plaintext API key drafts in `SavedStateHandle` or `rememberSaveable` (keep in `SettingsViewModel.apiKeyState`); never load full `.m4a` files into heap memory (stream Base64 in 3-byte-aligned chunks or use `MultipartBody`); never block `RecordingService` stop/release or foreground notification teardown on Room database I/O.
 
@@ -114,6 +115,7 @@ For architecture details see [ARCHITECTURE.md](./ARCHITECTURE.md).
 - Keep English (`values/strings.xml`) and German (`values-de/strings.xml`) string resources in sync.
 - Preserve crash-safe recording invariants: insert `MeetingEntity` with `endTime = 0` on start, pin live sessions in `RecordingRegistry`, detach stop DB persistence on `applicationScope`, and keep `reconcileRecordings()` idempotent without ever deleting `.m4a` files.
 - Guard AI task writes and cancellations with `transcriptGeneration`, `protocolGeneration`, and `providerConfigRevision`, and require user confirmation before replacing an existing transcript.
+- Keep `OPEN_SOURCE_NOTICES` (`ui/about/OpenSourceNotices.kt`) and its bundled `res/raw/license_*.txt` texts in sync with the release runtime classpath whenever dependencies change, and keep `res/raw/license_agpl_3_0.txt` identical to `LICENSE` (`OpenSourceNoticesTest`).
 - Preserve atomic Downloads export semantics (`IS_PENDING=1` until stream close on API 29+; unique file reservation and incomplete-file cleanup on API 26–28).
 
 ### ⚠️ Ask first
