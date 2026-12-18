@@ -71,7 +71,8 @@ class SettingsScreenBackGuardTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -147,7 +148,8 @@ class SettingsScreenBackGuardTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }

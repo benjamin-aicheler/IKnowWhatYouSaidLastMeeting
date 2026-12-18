@@ -121,6 +121,33 @@ class SettingsAndNavigationTest {
         compose.onNodeWithText(app.getString(R.string.title_meetings)).assertIsDisplayed()
     }
 
+    @Test
+    fun aboutSectionShowsLegalNoticesAndOpensLicensesScreen() {
+        dismissConsentNoticeIfVisible()
+        compose.onNodeWithContentDescription(app.getString(R.string.title_settings)).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(app.getString(R.string.label_api_base_url)).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        compose.onNodeWithText(app.getString(R.string.about_copyright), substring = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.about_license_notice)).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(app.getString(R.string.source_code_url)).performScrollTo().assertIsDisplayed()
+
+        compose.onNodeWithText(app.getString(R.string.action_show_licenses)).performScrollTo().performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(app.getString(R.string.licenses_intro)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(app.getString(R.string.notice_name_okhttp)).performScrollTo().assertIsDisplayed()
+
+        compose.onNodeWithContentDescription(app.getString(R.string.action_back)).performClick()
+        compose.waitUntil(5_000) {
+            compose.onAllNodesWithText(app.getString(R.string.label_api_base_url)).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(app.getString(R.string.title_settings)).assertIsDisplayed()
+    }
+
     private fun dismissConsentNoticeIfVisible() {
         compose.waitForIdle()
         val buttonText = app.getString(R.string.consent_notice_acknowledge)

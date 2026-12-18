@@ -93,7 +93,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = currentViewModel,
-                    onNavigateBack = {}
+                    onNavigateBack = {},
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -180,7 +181,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }
@@ -256,7 +258,8 @@ class SecureTextFieldAndSeekBarTest {
             MaterialTheme {
                 SettingsScreen(
                     viewModel = viewModel,
-                    onNavigateBack = { navigatedBackCount++ }
+                    onNavigateBack = { navigatedBackCount++ },
+                    onNavigateToLicenses = {}
                 )
             }
         }

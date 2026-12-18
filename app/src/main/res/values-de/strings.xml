@@ -187,4 +187,16 @@
     <string name="confirm_discard_settings_title">Ungespeicherte Änderungen</string>
     <string name="confirm_discard_settings_message">Sie haben ungespeicherte Änderungen. Verwerfen und Einstellungen verlassen?</string>
     <string name="action_discard">Verwerfen</string>
+
+    <!-- About & Licenses -->
+    <string name="title_about">Über</string>
+    <string name="about_license_notice">Last Meeting ist freie Software: Sie können sie unter den Bedingungen der GNU Affero General Public License, wie von der Free Software Foundation veröffentlicht, weitergeben und/oder verändern, entweder gemäß Version 3 der Lizenz oder (nach Ihrer Wahl) jeder späteren Version. Die Veröffentlichung erfolgt OHNE JEDE GEWÄHRLEISTUNG, sogar ohne die implizite Gewährleistung der MARKTFÄHIGKEIT oder der EIGNUNG FÜR EINEN BESTIMMTEN ZWECK.</string>
+    <string name="action_view_source_code">Quellcode ansehen</string>
+    <string name="action_show_licenses">Lizenzen</string>
+    <string name="title_licenses">Lizenzen</string>
+    <string name="licenses_intro">Last Meeting enthält die folgenden Open-Source-Komponenten. Die Lizenztexte werden im englischen Originalwortlaut angezeigt.</string>
+    <string name="label_license">Lizenz: %1$s</string>
+    <string name="action_show_license_text">Lizenztext anzeigen</string>
+    <string name="action_hide_license_text">Lizenztext ausblenden</string>
+    <string name="msg_no_app_to_open_link">Keine App zum Öffnen dieses Links verfügbar.</string>
 </resources>
