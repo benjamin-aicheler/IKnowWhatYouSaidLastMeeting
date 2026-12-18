@@ -13,17 +13,18 @@ HOW TO USE THIS FILE (instructions for the AI agent):
 -->
 
 **Related:** [SPEC.md](./SPEC.md) · [PLAN.md](./PLAN.md) · [ARCHITECTURE.md](./ARCHITECTURE.md)
-**Last updated:** <!-- YYYY-MM-DD -->
+**Last updated:** 2026-12-18
 
 ## 🔄 In Progress
 
-- [ ] <!-- [PLAN step] Task description – owner -->
+- [ ] [1.1] Raw license texts + `OpenSourceNotices` model + unit test
 
 ## ⏭️ Next Up
 
-- [ ] <!-- [1.1] Task description (FR-1) -->
-- [ ] 
-- [ ] 
+- [ ] [1.2] `LicensesScreen`, Settings About section, `licenses` route, EN/DE strings (FR-16)
+- [ ] [1.3] Compose UI test for About → Licenses (AC-16)
+- [ ] [2.1] SPDX headers in Kotlin sources
+- [ ] [2.2] README / SPEC / ARCHITECTURE / AGENTS.md updates
 
 ## ⛔ Blocked
 
